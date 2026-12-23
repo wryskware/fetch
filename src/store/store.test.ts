@@ -136,6 +136,45 @@ test("a file outlives the program; one from a newer version is refused in plain 
   expect(dump(path)).toBe(before);
 });
 
+test("a file from the version before keeps its deliveries, which were all the user's words", () => {
+  const path = tempFile(), old = new Store(path), topic = old.makeTopic({ title: "Lake" }).id, agent = old.seen({ provider: "claude", session: "a", topic }).id;
+  const sent = old.send({ topic, agent, text: "Take B.", wants: true }), waits = old.send({ topic, agent, text: "And dig." });
+  old.mark(sent, "sent");
+  old.close();
+  // As version 2 was: without the column that says whose words they are.
+  const file = new Database(path);
+  file.exec("alter table agent drop column subject; alter table agent drop column began; alter table agent drop column over; alter table launch drop column subject; alter table launch drop column began; alter table delivery drop column sender; alter table delivery drop column auto; pragma user_version = 2");
+  file.close();
+  for (let i = 0; i < 2; i++) {
+    const store = new Store(path);
+    try {
+      expect(store.delivery(sent)).toMatchObject({ text: "Take B.", wants: true, auto: false, state: "sent", agent });
+      expect(store.waiting().map(d => [d.id, d.text, d.auto])).toEqual([[waits, "And dig.", false]]);
+      expect(store.lastTo(agent)?.id).toBe(sent);
+    } finally { store.close(); }
+  }
+});
+
+test("a file of version 3 opens with all it had: every agent has the whole of its topic, and a tab opened just before still finds its own", () => {
+  const path = tempFile(), old = new Store(path, () => 1_000_000), topic = old.makeTopic({ title: "Lake", goal: "It holds water." }).id, agent = old.seen({ provider: "claude", session: "a", topic, name: "Ada" }).id;
+  const card = good(old.ask(agent, { kind: "chore", text: "Dig?" })).id, task = good(old.setTask({ source: "agent" }, { title: "Shore", topic, agent })).id;
+  const user = old.send({ topic, agent, text: "Take B." }), news = old.send({ topic, agent, text: "It ended.", auto: true });
+  old.launched(7, topic);
+  old.close();
+  const file = new Database(path);
+  for (const [table, columns] of [["agent", ["subject", "began", "over"]], ["launch", ["subject", "began"]], ["delivery", ["sender"]]] as const) for (const c of columns) file.exec(`alter table ${table} drop column ${c}`);
+  file.exec("pragma user_version = 3");
+  file.close();
+  const store = new Store(path, () => 1_001_000);
+  try {
+    expect(store.topic(topic)).toMatchObject({ title: "Lake", goal: "It holds water." });
+    expect(store.agent(agent)).toMatchObject({ topic, name: "Ada", subject: "", began: "", over: 0 });
+    expect([store.question(card)?.asked.text, store.task(task)?.title]).toEqual(["Dig?", "Shore"]);
+    expect([user, news].map(id => store.delivery(id))).toMatchObject([{ text: "Take B.", auto: false, sender: "", state: "waiting" }, { text: "It ended.", auto: true, sender: "" }]);
+    expect(store.seen({ provider: "claude", session: "new", pane: 7 })).toMatchObject({ topic, subject: "" });
+  } finally { store.close(); }
+});
+
 // ---- the log ----
 
 test("the main chat has what was said there, a topic's chat everything about the topic", () => {

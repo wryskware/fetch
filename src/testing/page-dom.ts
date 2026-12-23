@@ -1,4 +1,4 @@
-// As much of a page's elements as `web/dom.js` uses, and no more: a tree whose nodes can be moved, with attributes and text. Nothing here reads markup, and
+// As much of a page's elements as `web/dom.js` and the folders' sheet use, and no more: a tree whose nodes can be moved, with attributes and text. Nothing here reads markup, and
 // a test that would need it to fails, so all that comes out as an element was made as one.
 class Node {
   parent: Element | null = null;
@@ -6,12 +6,13 @@ class Node {
   get nextSibling(): Node | null { const l = this.parent?.childNodes; return l?.[l.indexOf(this) + 1] ?? null; }
   remove() { const l = this.parent?.childNodes; if (l) l.splice(l.indexOf(this), 1); this.parent = null; }
 }
+let focused: Element | null = null;
 class Text extends Node { constructor(public data: string) { super(3, "#text"); } }
 class Element extends Node {
   childNodes: Node[] = [];
   readonly kept = new Map<string, string>();
   readonly style: { cssText: string };
-  readonly heard = new Map<string, () => void>();
+  readonly heard = new Map<string, (e: object) => void>();
   constructor(readonly localName: string) {
     super(1, localName.toUpperCase());
     const { kept } = this;
@@ -33,8 +34,20 @@ class Element extends Node {
     n.parent = this;
     this.childNodes.splice(at ? this.childNodes.indexOf(at) : this.childNodes.length, 0, n);
   }
-  addEventListener(what: string, f: () => void) { this.heard.set(what, f); }
-  click() { this.heard.get("click")?.(); }
+  addEventListener(what: string, f: (e: object) => void) { this.heard.set(what, f); }
+  click() { this.fire("click"); }
+  /** Tells only this element's own listener, the last one added for it. */
+  fire(what: string) { this.heard.get(what)?.({ target: this, currentTarget: this, preventDefault() {} }); }
+  focus() { focused = this; }
+  contains(n: Node | null) { for (let at = n; at; at = at.parent) if (at === this) return true; return false; }
+  replaceChildren(...all: unknown[]) { for (const n of [...this.childNodes]) n.remove(); this.append(...all); }
+  /** Finds by one attribute, `[name=value]`, and nothing else. */
+  querySelector(by: string): Element | null {
+    const m = /^\[([\w-]+)=(?:"((?:[^"\\]|\\.)*)"|([\w-]+))\]$/.exec(by);
+    if (!m) throw Error(`the test page can't look for ${by}`);
+    const value = m[2]?.replace(/\\(.)/g, "$1") ?? m[3]!;
+    return within(this).find(e => e !== this && e.getAttribute(m[1]!) === value) ?? null;
+  }
   get textContent() { return wordsIn(this); }
   set textContent(v: string) { for (const n of [...this.childNodes]) n.remove(); this.append(v); }
   append(...all: unknown[]) { for (const n of all) this.insertBefore(n instanceof Node ? n : new Text(String(n)), null); }
@@ -52,6 +65,6 @@ export const within = (n: Node): Element[] => (n instanceof Element ? [n, ...n.c
 /** Puts these in the place of the browser's while a test runs. Returns a function that takes them away. */
 export function useDom() {
   const was = Object.getOwnPropertyDescriptor(globalThis, "document");
-  Object.defineProperty(globalThis, "document", { configurable: true, value: { createElement: element } });
-  return () => { if (was) Object.defineProperty(globalThis, "document", was); else delete (globalThis as { document?: unknown }).document; };
+  Object.defineProperty(globalThis, "document", { configurable: true, value: { createElement: element, get activeElement() { return focused; } } });
+  return () => { focused = null; if (was) Object.defineProperty(globalThis, "document", was); else delete (globalThis as { document?: unknown }).document; };
 }

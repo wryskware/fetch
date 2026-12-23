@@ -80,6 +80,13 @@ export class Stack {
     return true;
   }
 
+  /** Brings one card to the front, for a user who asked for that one. False when this chat doesn't have it. */
+  to(id) {
+    const c = this.#cards().find(c => c.id === id);
+    if (c && id !== this.card?.id) { this.#stash(); this.#bring(c); }
+    return !!c;
+  }
+
   /** Opens another chat. */
   go(chat) {
     const was = this.card, answering = !!this.box.chosen;

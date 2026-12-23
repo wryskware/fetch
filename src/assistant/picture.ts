@@ -15,6 +15,10 @@ export interface Around {
   usual: string;
   /** The last thing the agent on a topic wrote in its own session. */
   said: Record<Id, { text: string; at: number }>;
+  /** Who is on a topic that has more than one agent, the first one first: that one has no subject. */
+  crews?: Record<Id, { agent: Id; subject: string; state: Live["state"] }[]>;
+  /** What resting agents asked Fetch to look after. */
+  waits?: { topic: Id; what: string; until: number }[];
 }
 
 /** The short names one session knows things by, and what they stand for. A name is given once and never means anything else. */
@@ -64,11 +68,14 @@ export function scene(s: Store, a: Around, h: Handles, chat: Id, now: number): M
   }
   const live = a.live.filter(l => (chat ? l.topic === chat : l.state !== "idle" && l.state !== "asleep") && known.has(l.topic));
   L.set("agents", live.length ? live.map(l => `${k(l.topic)} ${STATE[l.state]}`).sort().join("; ") : chat ? "none on this topic" : "all at rest");
+  for (const [topic, on] of Object.entries(a.crews ?? {})) if (chat ? topic === chat : known.has(topic)) L.set(`agents on ${k(topic)}`, fenced(on.map(x => ({ agent: h.add("G", x.agent), ...(x.subject ? { subject: x.subject } : { first: true }), state: STATE[x.state], ...(chat && x.subject && a.said[x.agent] && { last_said: ends(a.said[x.agent]!.text, 1500) }) }))));
+  const waits = Map.groupBy((a.waits ?? []).filter(w => (chat ? w.topic === chat : known.has(w.topic))), w => w.topic);
+  for (const [topic, of] of waits) L.set(`agent on ${k(topic)} waits, Fetch will wake it`, fenced(of.map(w => ({ for: w.what, at_the_latest: clock(w.until) }))));
   for (const q of s.open()) if (!chat || q.topic === chat) L.set(h.add("D", q.id), question(q, s, k));
   for (const t of s.tasks()) if (!chat || t.topic === chat) L.set(h.add("T", t.id), task(t, k));
   for (const m of s.chat(chat, { n: 30 })) if (m.kind === "act" && m.chat === chat && m.data.state !== "done") L.set(h.add("A", m.id), fenced({ act: m.text, state: m.data.state, ...(!!m.data.why && { note: m.data.why }) }));
   for (const d of s.db.all("select topic, why, text from delivery where state = 'failed' and changed > ? order by changed", now - DAY)) if (!chat || d.topic === chat) L.set(`undelivered to ${k(d.topic)}`, fenced({ words: cut(d.text, 200), why: d.why }));
-  for (const p of a.places) L.set(h.add("F", p.path), fenced({ name: p.name, path: p.path }));
+  for (const p of a.places) L.set(h.add("F", p.path), fenced({ name: p.name, path: p.path, ...(p.project && { new_work_of_project: p.project }) }));
   for (const r of a.runners) L.set(h.add("M", r.name), fenced({ name: r.name, ...(r.for && { for: r.for }), ...(r.name === a.usual && { usual: true }) }));
   if (chat && a.said[chat]) L.set("last_said", fenced({ at: clock(a.said[chat]!.at), text: ends(a.said[chat]!.text, 8000) }));
   return L;

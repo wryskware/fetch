@@ -5,7 +5,7 @@ import type { Delivery } from "./store/types";
 import { phrase } from "./words";
 
 const CARD = "20301222-aaaaa", MESSAGE = "20301222-mmmmm";
-const delivery = (d: Partial<Delivery> = {}): Delivery => ({ id: "d", topic: "t", agent: "claude:c1", message: MESSAGE, card: CARD, text: "Take B.", pictures: [], wants: true, aside: "", state: "waiting", tries: 0, why: "", created: 0, changed: 0, ...d });
+const delivery = (d: Partial<Delivery> = {}): Delivery => ({ id: "d", topic: "t", agent: "claude:c1", message: MESSAGE, card: CARD, text: "Take B.", pictures: [], wants: true, auto: false, sender: "", aside: "", state: "waiting", tries: 0, why: "", created: 0, changed: 0, ...d });
 const lines = (s: string) => s.split("\n");
 // By a path the compiler does not follow: the mod is compiled against Claude Code's own types, which are not here.
 const register: string = `${import.meta.dir}/../mod/hooks/register.ts`;

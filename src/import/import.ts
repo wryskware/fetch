@@ -1,6 +1,6 @@
 //! Brings what the old programs keep into the store, under its old ids and times. It can run as often as wanted while they go on: what is
 //! in the log already is left alone, and what both sides could have changed is taken from the old one only where nobody touched it here.
-import { projectOf } from "../projects";
+import { among, projectOf } from "../projects";
 import type { Row } from "../store/db";
 import type { Said, Store } from "../store/store";
 import type { Id, Question } from "../store/types";
@@ -207,8 +207,9 @@ class Bringing {
       this.db.insert("topic", { id, created, ...k, project: this.project(k.folder!) });
       this.n.added.topics++;
     } else if (base && base.title !== undefined) {
-      const set: Row = {};
-      for (const f of Object.keys(k) as (keyof Known)[]) if (!same(k[f], base[f]) && same(row[f], base[f] ?? (typeof row[f] === "number" ? 0 : ""))) set[f] = k[f];
+      // A name the user gave here stays, also when it is the one Whistle had.
+      const set: Row = {}, theirs = row.titled_by === "you" && base.titled_by !== "you";
+      for (const f of Object.keys(k) as (keyof Known)[]) if (!(theirs && (f === "title" || f === "titled_by")) && !same(k[f], base[f]) && same(row[f], base[f] ?? (typeof row[f] === "number" ? 0 : ""))) set[f] = k[f];
       if (set.folder && !row.project) set.project = this.project(set.folder);
       if (Object.keys(set).length) { this.db.set("topic", id, set); this.n.changed++; }
     }
@@ -217,7 +218,7 @@ class Bringing {
   private project(folder: string): Id {
     const p = projectOf(folder), all = this.store.projects();
     if (!p) return "";
-    const made = all.find(x => x.folders.includes(p.folder)) ?? this.store.project(p.name, p.folder);
+    const at = among(all.flatMap(x => x.folders), folder), made = all.find(x => x.folders.includes(at)) ?? this.store.project(p.name, p.folder);
     if (!all.some(x => x.id === made.id)) this.n.added.projects++;
     return made.id;
   }

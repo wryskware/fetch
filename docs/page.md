@@ -37,14 +37,35 @@ goes round it. A tinted sheet over the main chat was tried and not liked: no tin
 being written turns into the one that is kept.
 
 **Threads are drawn from what is known, not guessed from words.** An act names its target; a reply carries the id of the words it answers and the topics the assistant says it is about. A thread ends after a long
-silence and starts again; a brief looks back at a topic and doesn't wake it. A colour is a place in a list of twelve, given once per topic. With more topics than that, two share one. What asks is amber everywhere,
+silence and starts again; a brief looks back at many topics: it wakes none, no thread leads to it, and its topics fold into one line under it. A colour is a place in a list of twelve, given once per topic. With more topics than that, two share one. What asks is amber everywhere,
 and nothing else is.
 
 **Agents write markdown, and it is drawn as such** in chats, cards and reports. `marked` reads it and `web/markdown.js` makes the elements one by one, with the text put in as text. So markup in an agent's words shows as the
 words it is, a link leads to a web address or nowhere, and no picture is loaded from outside. A line of nothing but bold words is drawn as the heading it is meant to be; a line break stays one; code has a
 button that copies it. An agent's words hang on a line in their topic's colour, under the agent's name.
 
+**A picture opens large, to zoom and to move** (`web/viewer.js`). The wheel or two fingers zoom where they are, dragging moves it, and a click goes from all of it to its own size at that place and back. No edge comes further in than
+the window's. A click beside it, Esc or "Close" closes it; the button is there because a zoomed picture leaves nothing beside it to click. Of several pictures the next one opens at the same place if it has the same size, so that two versions can be compared there.
+
 ## The sidebar
+
+**A count opens its list.** "2 of 5" at a task unfolds the task's steps right there; the rest of the row still opens the topic's chat.
+
+**Topics and projects are renamed where they stand**, from a right-click (also on the title above a chat) or with F2. Enter or a click elsewhere keeps the name, Escape doesn't. A name the user gave stays: agents and the assistant can't change it
+on their own account, and the assistant is told so instead of failing silently. Asked for it in words, it uses its own `rename`. A project's name is only a name: it is found by its folder first, so new topics from there still come to it, and it keeps its
+place in the sidebar. Two projects can't have the same name.
+
+**A project's folders are set in a small sheet** from the same menu, or in words with the assistant's `folder`. A repository counts as one folder, with its worktrees and all that is inside it. In a folder that is no repository, a repository still counts by itself.
+- A folder is one project's alone. Giving it to another says first what would come along, and then moves it with the topics that work in it. A project left with nothing goes away, so two are joined the same way.
+- One folder can be marked as the place where new work starts. Without a mark it starts where the topic it grows out of works.
+- A folder that is taken away leaves its topics where they are; what starts there later is another project's. One that is called like the project can't go: new work there would find the project by its name.
+
+A project can have several folders: topics from any of them belong to it. One of them can be its home, where work that grows from its topics starts; without one that is the topic's own folder. What already runs in the other folders stays there.
+
+**A right-click on an agent** (or the menu key) offers to open it in Corgi and to restart it. A restart is sleep and waking in Corgi: the program ends and starts again on the same session, with the tools, mods and version that
+are installed by then. The model, the effort and the permission mode come along; words left unsent in its tab, and timers it set for itself, don't. `/restart` typed into its tab would do the same, but goes out together with whatever stands in the
+prompt, and only Claude Code has it. While an agent works, has stopped for the user, or runs something in the background, the restart waits until it is done, also across a restart of Fetch (`src/restarts.ts`); the
+menu can take that back, or cut the work off. With Shift the browser's own menu comes.
 
 A row that changes under the pointer stays the same row: the sidebar changes only what differs, or a click on an agent whose line moves several times a second would be lost. Its rules (`plan`, `taskLine` in
 `web/side.js`) touch nothing of the page.
@@ -60,6 +81,24 @@ for some days, and one press clears them: the topic leaves the sidebar and its a
 - Shells in which nothing runs are offered apart and never ticked: they may be the user's own.
 - Only the user clears. The assistant can only point there.
 
+## Settings
+
+**One dialog, in the manner of "Clear up".** What the browser does (alerts) is kept in that browser. The rest is Fetch's own settings file: a change goes into it at once, through the checks the file is read with, and what
+Fetch doesn't know in it stays. The page names the version of the file it changes. When the file is another one by then, nothing is saved and the page shows how it is now. A broken file is shown with its reason and is mended by hand.
+The relay is only shown, and of its token only whether there is one.
+
+## Alerts
+
+Notifications and sounds are off until switched on. What to call for is worked out in the page from two states that follow each other (`web/alerts.js`, rules only); `web/alarm.js` does it.
+- What was there when the page opened calls for nothing. What comes close together, or while the connection was lost, is one call.
+- Each thing is told once, by one tab. The tabs agree through Web Locks, which end with the tab that holds them, so a closed or crashed one leaves nothing behind. If only another tab can sound, that one does both.
+- Quiet when a tab that has the focus shows the thing: the main chat, or its topic's chat. An act that waits for a yes counts only in the chat it asks in, since the main one doesn't show it.
+- A notification goes away once its questions are settled, or once somebody looks at where they stand. A click leads to the question or the report.
+- Browsers let a page sound only after a click or a key in it. Until then a notification comes with the desktop's own sound, and after that without.
+
+**One question doesn't ring twice.** Corgi rings when Fetch's row there turns to `needs_input`. A page that can really call for questions says so for its connection (`/alerts`), and while there is one, the row says `--attention none`
+(`src/row.ts`). The row changes only when what waits changes, so a page that comes or goes rings nothing. The sounds Corgi makes for the agents themselves are Corgi's.
+
 ## Talking to an agent directly means going to it
 
 Words sent from here reach an agent as a message from another program, and an agent is right to be careful with those: it cannot tell the user's own yes from something a program wrote. What needs the user's own
@@ -67,7 +106,7 @@ hand, such as a permission prompt, is answered in the agent's pane. A click on t
 
 ## Safety
 
-The page is served on this computer only, at an address with a key. Another host name, another origin or no cookie is refused. Paths on the disk stay in the program; the page asks for pictures by an id it was given.
+The page is served on this computer only, at an address with a key. Another host name, another origin or no cookie is refused. Paths on the disk stay in the program; the page asks for pictures and files by an id it was given. Behind the id stands the file's own name (`/file/<id>/plan.md`), because a browser saves a file under the end of its address.
 Text from agents goes in as text, never as markup, and the page runs no script and takes no style that is not its own.
 Pictures, films and sound that came with a message are kept by Fetch as they were then, up to 100 MB each: agents write over what they show and clear the folders it is in. A document is not copied, since its reader wants
 what it says now. What is no longer there is named, and said to be gone.

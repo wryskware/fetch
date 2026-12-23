@@ -4,7 +4,10 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 // @ts-expect-error the page is plain JavaScript, without types
+import { address } from "../web/dom.js";
+// @ts-expect-error the page is plain JavaScript, without types
 import * as markdown from "../web/markdown.js";
+import { png } from "./testing/desk-world";
 import { useDom, within as elements, wordsIn, type Element } from "./testing/page-dom";
 import { cleanUp, rig, tempHome, until } from "./testing/page-rig";
 
@@ -42,6 +45,27 @@ test("a file is given by the id the page was given and by nothing else; one that
     expect([id, no.status, said.includes("showed"), said.includes(r.dir)]).toEqual([id, 404, false, false]);
   }
   expect(await (await get("plan.txt")).text()).toBe("deep water");
+});
+
+test("the address of a file ends in its own name, whatever is in it, wherever the page links to it; another name after the id finds nothing", async () => {
+  const names = ["plan v2 (final).md", "100% #1?.txt", "größe & maß.csv", "it's \"so\"; a+b=c.txt", "%2e%2e%2fplan.txt", ".hidden", "map.png"];
+  const { r, p, files, at } = await attached(Object.fromEntries(names.map(n => [n, n === "map.png" ? png("map") : `this is ${n}`])));
+  expect(files.map(f => f.name)).toEqual(names);
+  const drawn = linksIn(names.map(n => `\`${at(n)}\``).join(" "), r.page.named(names.map(n => `\`${at(n)}\``).join(" ")).links).map(([, to]) => to);
+  for (const [i, f] of files.entries()) for (const to of [address("file", f), drawn[i]!]) {
+    // As a browser takes it: what comes last in the address, after it has read it.
+    const last = new URL(to, "http://127.0.0.1").pathname.split("/").at(-1)!, got = await p.get(to);
+    expect([f.name, decodeURIComponent(last), got.status, got.headers.get("content-disposition")?.includes(`filename*=UTF-8''`)]).toEqual([f.name, f.name, 200, true]);
+    if (f.name !== "map.png") expect(await got.text()).toBe(`this is ${f.name}`);
+  }
+  const { id } = files[0]!, name = encodeURIComponent(names[0]!);
+  // A page that was open before this version has only ids.
+  expect((await p.get(`/file/${id}`)).status).toBe(200);
+  for (const wrong of ["", "style.css", encodeURIComponent(names[1]!), `${name}/`, `x/${name}`, "%E0%A4%A", encodeURIComponent(at(names[0]!))]) expect([wrong, (await p.get(`/file/${id}/${wrong}`)).status]).toEqual([wrong, 404]);
+  expect((await p.get(`/file/made-up/${name}`)).status).toBe(404);
+  ok(r.store.report(r.topic("Site rebuild").agent, { text: "Look.", pictures: [at("map.png")] }));
+  const picture = r.page.lines("").entries.flatMap(e => (e as { pictures?: File[] }).pictures ?? [])[0]!;
+  expect([address("picture", picture).split("/").at(-1), (await p.get(address("picture", picture))).headers.get("content-type")]).toEqual(["map.png", "image/png"]);
 });
 
 // ---- in parts ----
@@ -141,6 +165,15 @@ test("no file, whatever it is called, comes as a script or a style that the page
   expect(bad).toEqual([]);
 });
 
+test("a film or a sound opened in a tab of its own may load itself there, and nothing else", async () => {
+  const names = ["a.mp4", "b.WEBM", "c.mov", "d.mp3", "e.wav", "f.flac"], { get } = await attached(Object.fromEntries(names.map(n => [n, "0123456789"])));
+  for (const name of names) for (const Range of ["", "bytes=0-4"]) {
+    const p = policy(await get(name, { Range }));
+    // In a world without an origin the player's own request would be a stranger's.
+    expect([name, p.has("sandbox"), p.get("default-src"), p.get("media-src"), p.has("script-src")]).toEqual([name, false, ["'none'"], ["'self'"], false]);
+  }
+});
+
 // ---- called what ----
 
 test("no name of a file breaks or adds to the headers, and it arrives as it is", async () => {
@@ -184,6 +217,19 @@ test("a file that is there and is named in code by its whole path is a link to i
   expect(JSON.stringify({ ...line, text: "", links: Object.values(line.links) })).not.toContain(r.dir);
 });
 
+test("a film or a sound that a text names plays with it, once, unless it came with the message", () => {
+  const r = rig(), lake = r.topic("Lake survey"), dir = join(r.dir, "work");
+  mkdirSync(dir, { recursive: true });
+  for (const n of ["dive.mp4", "bell.wav", "map.png", "notes.md"]) writeFileSync(join(dir, n), `this is ${n}`);
+  const all = `\`${dir}/dive.mp4\`, again \`${dir}/dive.mp4\`, \`${dir}/bell.wav\`, \`${dir}/map.png\`, \`${dir}/notes.md\`, \`${dir}/gone.mp4\``;
+  const plays = (files: string[], text = all) => { ok(r.store.report(lake.agent, { text, files })); return ((r.page.lines(lake.id).entries.at(-1) as { plays?: { name: string; kind: string }[] }).plays ?? []).map(f => `${f.kind} ${f.name}`); };
+  expect(plays([])).toEqual(["video dive.mp4", "audio bell.wav"]);
+  r.clock.now += 1000;
+  expect(plays([join(dir, "dive.mp4")])).toEqual(["audio bell.wav"]);
+  r.clock.now += 1000;
+  expect(plays([], "Nothing to see.")).toEqual([]);
+});
+
 test("code before a slash does not hide the file that is named after it", () => {
   const { dir, drawn } = named(d => `Made it as \`png\`/jpg, and wrote it down in \`${d}/notes.md\`.`);
   expect(drawn.map(([words]) => words)).toEqual([`${dir}/notes.md`]);
@@ -213,7 +259,7 @@ test("a path from the home folder is a link, and the page is not told where that
   expect([run.exitCode, run.stderr.toString()]).toEqual([0, ""]);
   const [given, kept] = JSON.parse(run.stdout.toString()) as [{ links: Record<string, string> }, [string, string][]];
   expect(Object.keys(given.links).sort()).toEqual(["~/notes.md", "~/notes.md:3"]);
-  for (const id of Object.values(given.links)) expect(new Map(kept).get(id)).toBe(join(home, "notes.md"));
+  for (const [id, name, ...more] of Object.values(given.links).map(a => a.split("/"))) expect([new Map(kept).get(id!), name, more]).toEqual([join(home, "notes.md"), "notes.md", []]);
   expect(JSON.stringify(given)).not.toContain(home);
 });
 

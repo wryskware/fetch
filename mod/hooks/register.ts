@@ -9,7 +9,7 @@
 // 4. The thread's own checklist and the labd jobs it sends off are passed on, so the user sees how far the work is. Nothing there ever holds up a call.
 
 import type { EngineInterface, Register, TurnCompleteInput } from "claude-code";
-import { after, asSteps, isAboutTasks, jobsOf, type Checklist } from "./checklist";
+import { after, asSteps, isAboutTasks, type Checklist } from "./checklist";
 import { TOOLS } from "./tools";
 
 const PLUGIN = "fetch";
@@ -115,9 +115,6 @@ export const register: Register = on => {
         })());
         list = after(list ?? past!, { tool, input, result: done.result });
         pass($, JSON.stringify(asSteps(list)));
-      } else if (tool === "Bash" && typeof input.command === "string") {
-        const r = done.result as { stdout?: string } | undefined, jobs = jobsOf(input.command, [r?.stdout, done.text].filter(Boolean).join("\n"));
-        if (jobs.length) void run($, ["job", ...jobs]);
       }
     } catch {}
     return done;

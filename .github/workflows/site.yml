@@ -1,0 +1,33 @@
+# Puts the site out at wryskware.dev/fetch. Only by hand: Actions, "Site", "Run workflow".
+name: Site
+on: workflow_dispatch
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency: site
+jobs:
+  site:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.out.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+        working-directory: site
+      - run: bun run build
+        working-directory: site
+      # Nothing goes out that doesn't work in a browser.
+      - run: bun run check
+        working-directory: site
+        env:
+          CHROME: google-chrome
+      - uses: actions/configure-pages@v6
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site/out
+      - id: out
+        uses: actions/deploy-pages@v5

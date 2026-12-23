@@ -12,7 +12,7 @@ export function launch(file: string, env: Env): never {
   const pane = Number(env.CORGI_PANE);
   try {
     const store = new Store(l.db);
-    if (pane) store.launched(pane, l.topic);
+    if (pane) store.launched(pane, l.topic, l.part);
     store.close();
   } catch (e) { console.error(`Fetch could not note which topic this is for: ${(e as Error).message}`); } // the agent is worth more than the note
   const bin = Bun.which(corgiBin(env), { PATH: env.PATH ?? "" });

@@ -3,7 +3,8 @@
 
 export type Id = string;
 
-export interface Project { id: Id; name: string; folders: string[] }
+/** Topics from any of its folders belong to it. `home` is the one new work starts in, "" when nobody chose: then that is the folder of what it grows from. */
+export interface Project { id: Id; name: string; folders: string[]; home: string }
 
 /** A piece of work that outlasts the agents on it. */
 export interface Topic {
@@ -42,7 +43,15 @@ export interface Agent {
   joined: number;
   /** When it was last heard of. */
   seen: number;
+  /** Its part of the topic in a few words, when it works beside the topic's first agent. "" for that one, which has all the rest and lands the work. */
+  subject: string;
+  /** The line in the log that set it going, for one that works beside another. */
+  began: Id;
+  /** When its part was finished or taken back, 0 while it has one. */
+  over: number;
 }
+/** What a new agent beside the first one is for. */
+export interface Part { subject: string; began: Id }
 
 export const KINDS = ["look", "direction", "approval", "chore"] as const;
 export type Kind = (typeof KINDS)[number];
@@ -120,6 +129,10 @@ export interface Delivery {
   pictures: string[];
   /** A reply is waited for. */
   wants: boolean;
+  /** Fetch's own words and not the user's: news the agent was waiting for. */
+  auto: boolean;
+  /** The agent whose words these are, "" for the user's and Fetch's. */
+  sender: Id;
   /** What else the agent should hear, now that it is spoken to: which of its questions were closed. */
   aside: string;
   /** waiting: not tried, or to be tried again. sent: Corgi took it. arrived: the agent's own session said so. */
@@ -151,7 +164,7 @@ export interface Task {
   /** Something counted: how much of how much, of what. Null when nothing is. */
   count: { done: number; total: number; unit: string } | null;
   /** Its own estimate of the time it takes, and the time it has run. Never shown as work done. */
-  time: { spent: number; expected: number } | null;
+  time: { spent: number; expected: number; /** When that was. */ at?: number } | null;
   waits: Wait | null;
   created: number;
   /** 0 while it goes on. */

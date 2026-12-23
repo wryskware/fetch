@@ -51,7 +51,7 @@ afterEach(async () => {
 
 function start(everyMs = 1000) {
   web({ url: server.url.href, token: () => token, briefs, everyMs }).start({
-    store, signal: stop.signal, live: () => [], log: s => logs.push(s),
+    store, signal: stop.signal, live: () => [], news() {}, over() {}, log: s => logs.push(s),
   });
 }
 async function until(done: () => boolean) {

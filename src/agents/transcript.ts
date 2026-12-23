@@ -5,14 +5,15 @@ import { join } from "node:path";
 import { homeOf } from "../places";
 import type { Env } from "./corgi";
 
-export interface Said { text: string; at: number }
+/** `ended`: with these words it ended its turn by itself, as far as its program says so. Without it, it may have been cut off. */
+export interface Said { text: string; at: number; ended?: boolean }
 /** What a session ran on. */
 export interface Ran { model: string; effort: string }
-interface Kind { find(session: string, env: Env): string; said(v: any): Said | null; ran(v: any): Ran | null; /** What stands in every line either of them can use. */ mark: RegExp }
+interface Kind { find(session: string, env: Env): string; said(v: any): Said | null; /** Something else the agent did, such as a call. */ did?(v: any): boolean; ran(v: any): Ran | null; /** The files a line says were changed. */ wrote?(l: string): string[]; /** What stands in every line either of them can use. */ mark: RegExp }
 
 const at = (v: unknown) => Date.parse(String(v)) || 0;
 const texts = (content: unknown, type: string) => (Array.isArray(content) ? content.filter(b => b?.type === type && typeof b.text === "string").map(b => b.text).join("\n").trim() : "");
-const text = (t: string, when: unknown): Said | null => (t ? { text: t, at: at(when) } : null);
+const text = (t: string, when: unknown, ended?: boolean): Said | null => (t ? { text: t, at: at(when), ...(ended && { ended }) } : null);
 
 const KINDS: Record<string, Kind> = {
   claude: {
@@ -22,8 +23,10 @@ const KINDS: Record<string, Kind> = {
     },
     mark: /"type":"assistant"/,
     // What Claude Code itself puts in the agent's mouth, such as an API error, has a made-up model.
-    said: v => (v.type === "assistant" && !v.isSidechain && v.message?.model !== "<synthetic>" ? text(texts(v.message?.content, "text"), v.timestamp) : null),
+    did: v => v.type === "assistant" && !v.isSidechain && v.message?.model !== "<synthetic>",
+    said: v => (v.type === "assistant" && !v.isSidechain && v.message?.model !== "<synthetic>" ? text(texts(v.message?.content, "text"), v.timestamp, v.message.stop_reason === "end_turn") : null),
     ran: v => (v.type === "assistant" && !v.isSidechain && v.message?.model && v.message.model !== "<synthetic>" ? { model: v.message.model, effort: v.effort ?? "" } : null),
+    wrote: l => (/"(?:file|notebook)_path"/.test(l) && l.includes('"type":"assistant"') ? (JSON.parse(l).message?.content ?? []).flatMap((b: any) => (b?.type === "tool_use" && /^(Edit|Write|NotebookEdit)$/.test(b.name) ? [b.input?.file_path ?? b.input?.notebook_path] : [])).filter((p: unknown) => typeof p === "string") : []),
   },
   codex: {
     find(session, env) {
@@ -33,6 +36,7 @@ const KINDS: Record<string, Kind> = {
     mark: /"output_text"|"turn_context"/,
     said: v => (v.type === "response_item" && v.payload?.type === "message" && v.payload.role === "assistant" ? text(texts(v.payload.content, "output_text"), v.timestamp) : null),
     ran: v => (v.type === "turn_context" && v.payload?.model ? { model: v.payload.model, effort: v.payload.effort ?? "" } : null),
+    wrote: l => (l.includes("apply_patch") ? [...l.matchAll(/\*\*\* (?:Update|Add|Delete) File: ([^\\"]+)/g)].map(m => m[1]!.trim()) : []),
   },
   antigravity: {
     find: (session, env) => [join(homeOf(env), ".gemini/antigravity-cli/brain", session, ".system_generated/logs/transcript.jsonl")].find(existsSync) ?? "",
@@ -45,6 +49,8 @@ const KINDS: Record<string, Kind> = {
 function folders(path: string): string[] { try { return readdirSync(path); } catch { return []; } }
 
 const FIRST = 256 << 10, MOST = 64 << 20;
+/** How far back "lately" goes, and how many files are named. */
+const LATELY = 4 << 20, FILES = 20;
 
 /** The last line `pick` can use, read backwards in growing pieces. */
 export async function fromEnd<T>(path: string, size: number, mark: RegExp, pick: (v: any) => T | null): Promise<T | null> {
@@ -87,9 +93,20 @@ export class Transcripts {
     if (!kind || !s) return null;
     const old = this.last.get(path);
     if (old?.size === s.size && old.time === s.mtimeMs) return old.said;
-    const said = await fromEnd(path, s.size, kind.mark, kind.said).catch(() => null);
+    // A turn after those words that said nothing was cut off.
+    let after = false;
+    const said = await fromEnd(path, s.size, kind.mark, v => { const x = kind.said(v); after ||= !x && !!kind.did?.(v); return x; }).catch(() => null);
+    if (after) delete said?.ended;
     this.last.set(path, { size: s.size, time: s.mtimeMs, said });
     return said;
+  }
+
+  /** The files it changed lately, the last one first. What it did through a shell can't be told. */
+  async changed(provider: string, path: string): Promise<string[]> {
+    const wrote = KINDS[provider]?.wrote, size = (await stat(path).catch(() => null))?.size ?? 0;
+    if (!wrote || !size) return [];
+    const lines = (await Bun.file(path).slice(Math.max(0, size - LATELY), size).text().catch(() => "")).split("\n");
+    return [...new Set(lines.flatMap(l => { try { return wrote(l); } catch { return []; } }).reverse())].slice(0, FILES);
   }
 
   /** The folder it began in, and what it ran on last. An agent moves about, but its session is found again only from where it began. */

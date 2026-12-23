@@ -67,7 +67,7 @@ test("the session of a topic's chat is told of its own topic and questions, not 
 
 test("from a topic's chat another topic's question is not answered, and words to another topic or a stop there wait for a yes", () => {
   const r = rig(), lake = r.topic("Lake survey"), site = r.topic("Site rebuild"), question = r.ask(site.agent), none = { first: "none", ask: "" } as const;
-  const c = (chat: string): GateContext => ({ store: r.store, table: question, chat, starts: 0, words: "", folder: "", known: true, staffed: () => true, mine: () => true });
+  const c = (chat: string): GateContext => ({ store: r.store, table: question, chat, starts: 0, words: "", folder: "", known: true, staffed: () => true, full: () => false, mine: () => true });
   const answer = { do: "answer", question, option: "A", words: "", wants: false, doubt: none } as const, tell = { do: "tell", topic: site.id, words: "", wants: false, doubt: none } as const, stop = { do: "stop", topic: site.id, doubt: none } as const;
   expect(gate(answer, c(lake.id))).toHaveProperty("refuse");
   for (const a of [tell, stop]) expect(gate(a, c(lake.id))).toHaveProperty("ask");

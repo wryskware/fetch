@@ -91,7 +91,7 @@ describe('the tools', () => {
   test('all of them are registered at the start as tools.ts has them', async ($, on) => {
     const { w } = world(on)
     await start($)
-    expect(Object.keys(w.tools).sort()).toEqual(['ask_user', 'cards', 'note', 'reply_on_card', 'report_to_user', 'task', 'topic', 'withdraw_card'])
+    expect(Object.keys(w.tools).sort()).toEqual(['ask_user', 'cards', 'note', 'reply_on_card', 'report_to_user', 'second_agent', 'task', 'tell_agent', 'topic', 'wait', 'withdraw_card'])
     for (const tool of TOOLS) expect(w.tools[tool.name]).toMatchObject(JSON.parse(JSON.stringify(tool)))
   })
 

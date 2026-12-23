@@ -2,14 +2,16 @@
 import { closeSync, existsSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import { basename, extname, isAbsolute } from "node:path";
 import { cut } from "../assistant/picture";
+import { HOWS, subjectOf, want } from "../crew";
 import { keepPicture, pictureType, picturesIn, shownIn } from "../pictures";
 import type { Store } from "../store/store";
+import { already, MOST_WAITS, runOf, same, unwait, wait, waitsIn } from "../waits";
 import type { Agent, Delivery, Id, Message, Offer, Option, Pick, Question, Step, Task } from "../store/types";
 
 export type Out = { ok: true; text: string } | { ok: false; why: string };
 type Input = Record<string, unknown>;
 
-const LONG = 4000, TITLE = 80, BRIEF = 2000;
+const DAY = 1440, LONG = 4000, TITLE = 80, BRIEF = 2000;
 const PICTURES = [".png", ".jpg", ".jpeg", ".gif", ".webp"];
 /** A bigger picture is shown from where it is. */
 const BIG = 32e6;
@@ -79,6 +81,9 @@ export class Desk {
       return r.ok ? ok("id" in r ? `Kept note ${r.id} on your topic.` : `Deleted note ${gone}.`) : r;
     }
     if (name === "task") return this.task(i, me);
+    if (name === "wait") return this.wait(i, me);
+    if (name === "tell_agent") return this.tell(i, me);
+    if (name === "second_agent") return this.second(i, me);
     return { ok: false, why: `there is no tool ${name}` };
   }
 
@@ -128,7 +133,60 @@ export class Desk {
     if (!r.ok) return r;
     if (end) s.endTask(r.id, end);
     const t = s.task(r.id)!, done = t.steps.filter(x => x.done).length;
-    return { ok: true, text: `Task ${t.id}, "${t.title}"${t.steps.length ? `, ${done} of ${t.steps.length} steps` : ""}${end ? `: ${end}` : ""}.` };
+    return { ok: true, text: `Task ${t.id}, "${t.title}"${t.steps.length ? `, ${done} of ${t.steps.length} steps` : ""}${end ? `: ${end}` : ""}.${!end && ["agent", "job", "time"].includes(waits) && !waitsIn(s).some(w => w.agent === me.id) && !s.tasks({ topic: me.topic }).some(x => x.agent === me.id && x.source !== "agent" && x.source !== "checklist") ? " This only shows it. For Fetch to look after it and wake you, use `wait`." : ""}` };
+  }
+  private wait(i: Input, me: Agent): Out {
+    const s = this.store, over = str(i, "over"), what = long(str(i, "for").replace(/\s+/g, " "), "for", 80), file = str(i, "file"), line = str(i, "line"), run = str(i, "run"), other = str(i, "topic"), mine = waitsIn(s).filter(w => w.agent === me.id);
+    if (over) {
+      const gone = over === "all" ? mine : mine.filter(w => w.id === over);
+      if (!gone.length) bad(`you have no wait ${over}${mine.length ? `. Yours: ${mine.map(w => `${w.id} (${w.what})`).join(", ")}` : ""}`);
+      unwait(s, gone.map(w => w.id));
+      return { ok: true, text: `No longer waiting for ${gone.map(w => w.what).join(", ")}.` };
+    }
+    if (!what) bad("for is missing: what you wait for, in a few words");
+    if (typeof i.minutes !== "number" || !(i.minutes >= 1 && i.minutes <= DAY)) bad(`minutes is missing: after how many you are woken at the latest, 1 to ${DAY}`);
+    if ([file, run, other].filter(Boolean).length > 1) bad("give one of file, run and topic. Wait twice for two things");
+    if (line && !file) bad("line goes with file");
+    if (/\n/.test(line)) bad("line is one line, or a part of one");
+    if (i.half === true && !run) bad("half goes with run");
+    if (file && !isAbsolute(file)) bad("file must be its whole path");
+    if (other && (!s.topic(other) || other === me.topic)) bad(other === me.topic ? "that is your own topic" : `there is no topic ${other}`);
+    if (run && runOf(s, run)?.ended) bad(`that run has ended already: ${runOf(s, run)!.how}`);
+    if (file && already({ file, line })) return { ok: true, text: `It is there already: ${line ? `a line in ${file} holds that` : file}. Nothing to wait for. If you meant a new one, wait for something only the new one has.` };
+    const asked = { agent: me.id, topic: me.topic, what, until: s.clock() + (i.minutes as number) * 60_000, ...(file && { file }), ...(line && { line }), ...(run && { run }), ...(i.half === true && { half: true }), ...(other && { other }) };
+    if (mine.filter(w => !same(w, asked)).length >= MOST_WAITS) bad(`you wait for ${mine.length} things already. End one with over: ${mine.map(w => `${w.id} (${w.what})`).join(", ")}`);
+    const w = wait(s, asked);
+    return { ok: true, text: `Fetch looks after it (wait ${w.id}) and sends you a message ${file || run || other ? `when it has come, and at ${when(w.until)} at the latest` : `at ${when(w.until)}`}. It wakes you if you are at rest, so end your turn when nothing else is to do; don't watch for it yourself.${
+      run && !runOf(s, run) ? ` It doesn't know a run ${run} yet, and tells you if none shows in five minutes.` : ""}` };
+  }
+  /** The others on this agent's topic that words can go to: those whose part is over too, since they still know about it. */
+  private beside(me: Agent) { return this.store.agentsOn(me.topic).filter(a => a.id !== me.id && a.provider !== "web").sort((a, b) => b.seen - a.seen); }
+  private tell(i: Input, me: Agent): Out {
+    const s = this.store, words = long(str(i, "words"), "words") || bad("words is missing"), done = i.finished === true, to = done ? "first" : str(i, "to") || (me.subject ? "first" : ""), all = this.beside(me), parts = all.filter(a => a.subject), is = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+    if (done && !me.subject) bad("finished is for an agent with a part of the topic. The topic is yours: end your task, and tell the user with report_to_user");
+    const names = [...(me.subject ? ["first"] : []), ...parts.map(a => `"${a.subject}"`)].join(", ");
+    if (!to) bad(names ? `to is missing. On your topic: ${names}` : "nobody else is on your topic");
+    // Two parts can have had one name; the newer one is meant.
+    const it = is(to, "first") ? (me.subject ? all.find(a => !a.subject) : undefined) : all.find(a => a.id === to) ?? parts.sort((a, b) => b.joined - a.joined).find(a => is(a.subject, to));
+    if (!it) return { ok: false, why: names ? `there is no "${to}" on your topic. There is: ${names}` : "nobody else is on your topic" };
+    const who = me.subject ? `the agent on “${me.subject}”, beside you on this topic` : "the first agent on this topic", back = me.subject ? me.subject : "first";
+    const tail = done ? `(From ${who}, through Fetch; not the user's words. Its part is finished. Look it over, land it by this project's rules and tell the user. When something is wrong with it, send it back with tell_agent, to: "${back}".)`
+      : `(From ${who}, through Fetch; not the user's words. When it needs an answer: tell_agent, to: "${back}".)`;
+    s.db.change(() => {
+      s.send({ topic: me.topic, agent: it.id, sender: me.id, text: `${words}\n\n${tail}` });
+      if (!done) return;
+      s.partOver(me.id);
+      if (me.began) s.amend(me.began, { part: undefined });
+      s.say({ who: "fetch", kind: "act", chat: me.topic, text: `“${me.subject}” is finished, and the first agent lands it`, about: [me.topic], data: { state: "done", do: "tell", detail: words } });
+    });
+    return { ok: true, text: done ? "Sent. Your part is over, and the first agent lands it. End your turn: words about it wake you, and after a while Fetch closes this tab." : `On its way to ${it.subject ? `the agent on “${it.subject}”` : "the first agent"}. It gets them in the middle of its work, or is woken. An answer comes to you as a message, so don't wait for it.` };
+  }
+  private second(i: Input, me: Agent): Out {
+    const s = this.store, subject = subjectOf(str(i, "subject")) || bad("subject is missing: that part in two to five plain words"), words = long(str(i, "words"), "words") || bad("words is missing: what the other agent needs to know to do it"), how = HOWS.find(h => h === (str(i, "how") || "fresh")) ?? bad(`how is ${HOWS.join(" or ")}`);
+    if (me.subject) bad("you have a part of this topic yourself. Tell the first agent with tell_agent what could be split off");
+    if (this.beside(me).some(a => !a.over && a.subject.toLowerCase() === subject.toLowerCase())) bad(`another agent has "${subject}" already: reach it with tell_agent`);
+    want(s, { agent: me.id, subject, how, words, at: s.clock() });
+    return { ok: true, text: `Fetch starts an agent on “${subject}” and sends you a message when it is there, or why not. Go on with the rest of your work.` };
   }
   /** The list an agent's own program keeps for it. Each new list is a new task; one whose steps are all done has ended. */
   checklist(me: Agent, list: Step[], now = ""): Out {
@@ -171,7 +229,7 @@ export class Desk {
     const s = this.store, t = s.topic(id)!, log = s.chat(id, { n: 400 }), notes = s.notes(id), open = s.open().filter(q => q.topic === id), told = log.filter(m => m.kind === "settled" || m.kind === "report" || m.kind === "said").slice(-20);
     const from = t.from && s.topic(t.from);
     return [`Topic ${id}: ${t.title}${t.closed ? " (closed)" : ""}`, t.goal && `Done means: ${t.goal}`, t.status && `Now: ${t.status}`, t.next && `Next: ${t.next}`, from && `Grew out of ${from.id}: ${from.title}`, t.folder && `Folder: ${t.folder}`,
-      `Sessions: ${s.agentsOn(id).map(a => `${a.name || a.id}${a.id === me.id ? " (you)" : ""}`).join(", ") || "none"}`,
+      `Agents: ${s.agentsOn(id).map(a => { const is = [a.id === me.id && "you", a.over && "finished"].filter(Boolean).join(", "); return `${a.subject ? `“${a.subject}”` : a.name || a.id}${is && ` (${is})`}`; }).join(", ") || "none"}`,
       notes.length && `\nNotes:\n${notes.map(m => `- ${m.id}: ${m.text}`).join("\n")}`,
       open.length && `\nOpen questions:\n${open.map(q => `- ${q.id}${q.agent === me.id ? " (yours)" : ""}: ${q.asked.text}`).join("\n")}`,
       ...s.tasks({ topic: id }).map(k => `\nTask ${k.id}: ${k.title}\n${k.steps.map(x => `- [${x.done ? "x" : " "}] ${x.text}`).join("\n")}`),

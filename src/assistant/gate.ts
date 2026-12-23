@@ -25,8 +25,10 @@ export interface GateContext {
   known: boolean;
   /** Whether an agent is on a topic at all. */
   staffed: (topic: Id) => boolean;
-  /** Whether Fetch started the agent on a topic. */
-  mine: (topic: Id) => boolean;
+  /** Whether as many agents are on it as may be. */
+  full: (topic: Id) => boolean;
+  /** Whether Fetch started all the agents a stop would end: those on a topic, or the one named. */
+  mine: (topic: Id, agent?: Id) => boolean;
 }
 
 type Asked = Extract<Act, { doubt: Doubt }>;
@@ -42,11 +44,18 @@ export function gate(a: Act, c: GateContext): Gate {
     // Agents file an approval for what cannot be undone, so a yes to it has to be a yes to that one.
     if (q.kind === "approval" && q.id !== c.table && a.doubt.first === "none") return { ask: `Is this your answer to "${q.asked.text}"?` };
   }
-  if ((a.do === "tell" || a.do === "stop") && !topic) return { refuse: "it names no topic" };
+  if ((a.do === "tell" || a.do === "stop" || a.do === "second" || a.do === "split") && !topic) return { refuse: "it names no topic" };
+  if ("agent" in a && a.agent && c.store.agent(a.agent)?.topic !== topic?.id) return { refuse: "that agent is on another topic" };
+  if (a.do === "second" && !c.staffed(a.topic)) return { refuse: "no agent is on that topic yet; tell it, and one starts" };
+  if (a.do === "second" && c.full(a.topic)) return { refuse: "as many agents are on that topic as may be; tell one of them" };
+  if (a.do === "split" && c.store.agent(a.agent)?.over) return { refuse: "that part is over already; start a topic for what is left of it" };
+  if (a.do === "split" && !c.store.agent(a.agent)?.subject) return { refuse: "only an agent with a part of its own can have a topic of its own" };
   // Said in one topic's chat, so it is about that one unless the owner says yes to the other by name.
   if (c.chat && topic && topic.id !== c.chat) {
     if (a.do === "tell") return { ask: `Send this to another topic, "${name}"?` };
     if (a.do === "stop") return { ask: `Stop the agent on another topic, "${name}"?` };
+    if (a.do === "second") return { ask: `Put another agent on another topic, "${name}"?` };
+    if (a.do === "split") return { ask: `Split another topic, "${name}"?` };
   }
   if (a.do === "lines" && c.chat && a.topics.some(t => t.topic !== c.chat && t.done)) return { refuse: "from a topic's chat only that topic can be marked as done" };
   if (a.do === "start") {
@@ -62,9 +71,9 @@ export function gate(a: Act, c: GateContext): Gate {
   if (!doubted(a)) return { go: true };
   if (a.doubt.first !== "none") return { ask: a.doubt.ask || `Go ahead with ${a.do === "start" ? `"${a.title}"` : name}?` };
   if (setsOff(a, c) && c.starts >= MAX_STARTS) return { ask: `Start an agent on "${a.do === "start" ? a.title : name}" as well? That would be more than ${MAX_STARTS} at once.` };
-  if (a.do === "stop" && !c.mine(a.topic)) return { ask: `Stop the agent on "${name}"? I didn't start it, so it may be one you're using.` };
+  if (a.do === "stop" && !c.mine(a.topic, a.agent)) return { ask: `Stop the agent on "${name}"? I didn't start it, so it may be one you're using.` };
   return { go: true };
 }
 
 /** Whether an act puts a new agent to work: a start, or a word to a topic that has none. */
-export const setsOff = (a: Act, c: Pick<GateContext, "staffed">) => a.do === "start" || (a.do === "tell" && !c.staffed(a.topic));
+export const setsOff = (a: Act, c: Pick<GateContext, "staffed">) => a.do === "start" || a.do === "second" || (a.do === "tell" && !c.staffed(a.topic));

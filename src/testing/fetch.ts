@@ -8,7 +8,7 @@ import type { ClaudeOptions, Doing, Turned } from "../assistant/claude";
 import { Fetch, type FetchOptions } from "../fetch";
 import type { Config } from "../settings";
 import { Store } from "../store/store";
-import type { Delivery, Done, Id, Message, Question } from "../store/types";
+import type { Delivery, Done, Id, Message, Part, Question } from "../store/types";
 
 export const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
 const undo: (() => unknown)[] = [];
@@ -42,7 +42,7 @@ export class FakeAgents implements Agents {
   sent: { to: Id; text: string; pictures: string[]; wants: boolean }[] = [];
   started: Start[] = [];
   stopped: Id[] = [];
-  words: Record<Id, { text: string; at: number }> = {};
+  words: Record<Id, { text: string; at: number; ended?: boolean }> = {};
   /** While true, words wait in the store. */
   held = false;
   onStart: (s: Start) => Promise<Done<{ note: string }>> = async () => ({ ok: true, note: "" });
@@ -51,8 +51,8 @@ export class FakeAgents implements Agents {
   private heard = new Set<() => void>();
   constructor(readonly store: Store, readonly clock: { now: number }) {}
 
-  add(session: string, topic: Id, state: Live["state"] = "idle"): Id {
-    const a = this.store.seen({ provider: "claude", session, topic, name: session, folder: this.store.topic(topic)!.folder, tools: "fetch" });
+  add(session: string, topic: Id, state: Live["state"] = "idle", part?: Part): Id {
+    const a = this.store.seen({ provider: "claude", session, topic, name: session, folder: this.store.topic(topic)!.folder, tools: "fetch", ...part });
     this.live = [...this.live, { id: a.id, topic, state, line: "", mark: "", name: session, provider: "claude", folder: a.folder, since: this.clock.now }];
     return a.id;
   }
@@ -75,10 +75,30 @@ export class FakeAgents implements Agents {
   async start(s: Start) {
     this.started.push(s);
     const r = await this.onStart(s);
-    if (r.ok) this.add(`new-${this.started.length}`, s.topic, "working");
+    if (r.ok) this.add(`new-${this.started.length}`, s.topic, "working", s.part);
     return r;
   }
   async stop(id: Id): Promise<Done> { this.stopped.push(id); this.set(id, "asleep"); return { ok: true }; }
+  /** Those another one can be a copy of, and what each changed lately. */
+  known = new Set<Id>();
+  wrote: Record<Id, string[]> = {};
+  copies(id: Id) { return this.known.has(id); }
+  async changed(id: Id) { return this.wrote[id] ?? []; }
+  /** What was restarted, and what each is waited for when it isn't cut off. */
+  restarted: Id[] = [];
+  holds: Record<Id, string> = {};
+  async restart(id: Id, now: boolean): Promise<Done<{ waits: string }>> {
+    const l = this.live.find(l => l.id === id), waits = now ? "" : this.holds[id] || (l?.state === "working" ? "its agent is working" : "");
+    if (!l) return { ok: false, why: "its session has ended" };
+    if (!waits) { this.restarted.push(id); this.set(id, "idle"); }
+    return { ok: true, waits };
+  }
+  /** What is at rest but has something of its own in the background. */
+  own = new Set<Id>();
+  async stands(id: Id) {
+    const l = this.live.find(l => l.id === id);
+    return { ok: true as const, how: !l ? "gone" as const : l.state === "working" || l.state === "needs" ? "busy" as const : this.own.has(id) ? "own" as const : "free" as const };
+  }
   /** What was closed, and why something can't be. */
   shutdown: (Id | number)[] = [];
   stuck: Record<Id, string> = {};

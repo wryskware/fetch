@@ -13,7 +13,7 @@
 <aside id="side" aria-label="Topics">
   <header><h1>Fetch</h1><button id="model" title="What Fetch itself thinks with"></button><button id="agents" hidden></button><span id="mode"></span></header>
   <div id="topics"></div>
-  <footer><button id="tidy">Clear up</button></footer>
+  <footer><button id="tidy">Clear up</button><button id="prefs">Settings</button></footer>
 </aside>
 <main>
   <div id="update" role="status" hidden></div>
@@ -33,7 +33,12 @@
   </div>
 </main>
 <div id="panel" hidden></div>
-<dialog id="clear" aria-label="Clear up"></dialog>
-<dialog id="viewer" aria-label="Picture"><img id="shown" alt=""><p id="caption"></p></dialog>
+<dialog id="clear" class="big" aria-label="Clear up"></dialog>
+<dialog id="settings" class="big" aria-label="Settings"></dialog>
+<dialog id="folders" class="big" aria-label="Folders"></dialog>
+<dialog id="viewer" aria-label="Picture">
+<div data-is="room" autofocus tabindex="-1"><img data-is="shown" alt=""></div>
+<footer><p data-is="says"></p><button type="button" data-is="out" aria-label="Zoom out" title="Zoom out (−)">−</button><button type="button" data-is="size" title="Show all of it (0)">100%</button><button type="button" data-is="in" aria-label="Zoom in" title="Zoom in (+)">+</button><button type="button" data-is="close" title="Close (Esc)">Close</button></footer>
+</dialog>
 </body>
 </html>

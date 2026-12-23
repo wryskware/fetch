@@ -1,9 +1,13 @@
 //! Everything that can happen to what Fetch keeps. Each function is one change: the state and its line in the log together.
 //! The rules live here and nowhere else, so the page, the assistant and the agents' commands cannot differ about them.
+import { basename } from "node:path";
+import { nameFor } from "../projects";
 import { Db, type Row } from "./db";
-import { KINDS, type Agent, type Asked, type Delivery, type Done, type Id, type Message, type MessageKind, type Offer, type Project, type Question, type Settled, type Step, type Task, type Topic, type Wait, type Who } from "./types";
+import { KINDS, type Agent, type Asked, type Delivery, type Done, type Id, type Message, type MessageKind, type Offer, type Part, type Project, type Question, type Settled, type Step, type Task, type Topic, type Wait, type Who } from "./types";
 
 const UNNAMED = "Untitled";
+/** Names that differ only in case or spaces are the same name. */
+const plain = (name: string) => name.replace(/\s+/g, " ").trim().toLowerCase();
 const no = (why: string) => ({ ok: false, why }) as const;
 const list = (v: unknown): any[] => JSON.parse((v as string | null) ?? "[]");
 const clean = (o: Row) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined));
@@ -11,7 +15,7 @@ const clean = (o: Row) => Object.fromEntries(Object.entries(o).filter(([, v]) =>
 const asTopic = (r: Row): Topic => ({ id: r.id, project: r.project, title: r.title, titledBy: r.titled_by, goal: r.goal, status: r.status, statusAt: r.status_at, next: r.next, from: r.from, folder: r.folder, created: r.created, closed: r.closed });
 const asAsked = (r: Row): Asked => ({ rev: r.rev, at: r.at, text: r.text, options: list(r.options), pick: r.pick ? JSON.parse(r.pick) : null, pictures: list(r.pictures), files: list(r.files) });
 const asTask = (r: Row): Task => ({ ...(r as any), steps: list(r.steps), count: r.count && JSON.parse(r.count), time: r.time && JSON.parse(r.time), waits: r.waits && JSON.parse(r.waits) });
-const asDelivery = (r: Row): Delivery => ({ ...(r as any), wants: !!r.wants, pictures: list(r.pictures) });
+const asDelivery = (r: Row): Delivery => ({ ...(r as any), wants: !!r.wants, auto: !!r.auto, pictures: list(r.pictures) });
 
 /** A message as it is said; what is left out is empty. */
 export interface Said { who: Who; kind: MessageKind; text: string; id?: Id; at?: number; chat?: Id; about?: Id[]; agent?: Id; card?: Id; to?: Id; pictures?: string[]; files?: string[]; data?: Record<string, unknown> }
@@ -34,18 +38,81 @@ export class Store {
 
   // ---- projects and topics ----
 
-  projects(): Project[] { return this.db.all("select * from project order by name collate nocase").map(r => ({ id: r.id, name: r.name, folders: list(r.folders) })); }
-  /** The project of that name, made when there is none. A folder it is given becomes one of its own. */
+  projects(): Project[] { return this.db.all("select * from project order by name collate nocase").map(r => ({ id: r.id, name: r.name, folders: list(r.folders), home: r.home })); }
+  /** The one that has the folder, whatever it is called now; else the one of that name; else, without a folder, the only one whose folder is called so. */
+  findProject(name: string, folder = ""): Project | null {
+    const all = this.projects(), key = plain(name), found = (folder && all.find(p => p.folders.includes(folder))) || all.find(p => plain(p.name) === key);
+    if (found || folder) return found || null;
+    const once = all.filter(p => p.folders.some(f => plain(basename(f)) === key));
+    return once.length === 1 ? once[0]! : null;
+  }
+  /** The project of that folder or name, made when there is none. A folder it is given becomes one of its own. */
   project(name: string, folder = ""): Project {
     return this.change(() => {
-      const p = this.projects().find(p => p.name.toLowerCase() === name.trim().toLowerCase());
+      const p = this.findProject(name, folder);
       if (!p) {
-        const made = { id: this.db.id(this.clock()), name: name.trim(), folders: folder ? [folder] : [] };
+        const made = { id: this.db.id(this.clock()), name: name.trim(), folders: folder ? [folder] : [], home: "" };
         this.db.insert("project", made);
         return made;
       }
       if (folder && !p.folders.includes(folder)) this.db.set("project", p.id, { folders: [...p.folders, folder] });
       return this.projects().find(x => x.id === p.id)!;
+    });
+  }
+
+  /** Only what it is called: its folders stay its own, so what starts in them still comes to it. */
+  renameProject(id: Id, name: string): Done {
+    return this.change(() => {
+      const all = this.projects(), to = name.replace(/\s+/g, " ").trim(), other = all.find(p => p.id !== id && plain(p.name) === plain(to));
+      if (!all.some(p => p.id === id)) return no("that project is gone");
+      if (!to) return no("a name can't be empty");
+      if (other) return no(`there is already a project called "${other.name}"`);
+      this.db.set("project", id, { name: to });
+      return { ok: true };
+    });
+  }
+
+  /** Where its new work starts from now on, "" for no fixed place. The folders it had stay its own, with all that runs in them. */
+  setHome(id: Id, folder: string): Done {
+    return this.change(() => {
+      const all = this.projects(), p = all.find(p => p.id === id), other = all.find(p => p.id !== id && p.folders.includes(folder));
+      if (!p) return no("that project is gone");
+      if (other) return no(`that folder belongs to the project "${other.name}"`);
+      this.db.set("project", id, { home: folder, folders: !folder || p.folders.includes(folder) ? p.folders : [...p.folders, folder] });
+      return { ok: true };
+    });
+  }
+  /** A folder is one project's alone: whoever had it loses it, and those topics go with it. A project that is left with nothing is gone. */
+  takeFolder(id: Id, folder: string, topics: Id[]): Done {
+    return this.change(() => {
+      const all = this.projects(), p = all.find(p => p.id === id);
+      if (!p) return no("that project is gone");
+      if (!p.folders.includes(folder)) this.db.set("project", id, { folders: [...p.folders, folder] });
+      for (const t of topics) this.db.set("topic", t, { project: id });
+      for (const o of all.filter(o => o.id !== id && o.folders.includes(folder))) {
+        const folders = o.folders.filter(f => f !== folder);
+        this.db.set("project", o.id, { folders, home: o.home === folder ? "" : o.home });
+        this.leave(o.id, id);
+      }
+      return { ok: true };
+    });
+  }
+  /** A project with neither folders nor topics goes, and its tasks go to another, or to none. */
+  private leave(id: Id, to: Id) {
+    if (this.projects().find(p => p.id === id)?.folders.length || this.db.one("select 1 from topic where project = ?", id)) return;
+    this.db.run("update task set project = ? where project = ?", to, id);
+    this.db.run("delete from project where id = ?", id);
+  }
+  /** The topics it has stay; what starts in the folder from now on is another project's. */
+  dropFolder(id: Id, folder: string): Done {
+    return this.change(() => {
+      const p = this.projects().find(p => p.id === id);
+      if (!p) return no("that project is gone");
+      // A folder without a project goes by its name.
+      if (plain(nameFor(folder)) === plain(p.name)) return no(`"${p.name}" is also what the folder is called, so new work there would come back to it. Rename the project first, or give the folder to another one`);
+      this.db.set("project", id, { folders: p.folders.filter(f => f !== folder), home: p.home === folder ? "" : p.home });
+      this.leave(id, "");
+      return { ok: true };
     });
   }
 
@@ -87,17 +154,19 @@ export class Store {
   agents(): Agent[] { return this.db.all("select * from agent order by joined") as Agent[]; }
   agent(id: Id): Agent | null { return this.db.one("select * from agent where id = ?", id) as Agent | null; }
   agentsOn(topic: Id): Agent[] { return this.db.all("select * from agent where topic = ? order by joined", topic) as Agent[]; }
-  /** The next new session in this pane was started for this topic. */
-  launched(pane: number, topic: Id) { this.change(() => this.db.run("insert into launch(pane, topic, at) values (?, ?, ?) on conflict(pane) do update set topic = excluded.topic, at = excluded.at", pane, topic, this.clock())); }
+  /** The next new session in this pane was started for this topic, and for one part of it when another is on it already. */
+  launched(pane: number, topic: Id, part: Part = { subject: "", began: "" }) {
+    this.change(() => { this.db.run("delete from launch where pane = ?", pane); this.db.insert("launch", { pane, topic, at: this.clock(), subject: part.subject, began: part.began }); });
+  }
   /** An agent is there. The first time it goes on `topic`, else on the one its pane was opened for, else on one of its own, which goes by its
    * name until somebody names it better. After that it stays where it is. */
   seen({ pane, ...a }: { provider: string; session: string; pane?: number | null } & Partial<Agent>): Agent {
     return this.change(() => {
       const id = `${a.provider}:${a.session}`, now = this.clock(), old = this.agent(id);
-      if (!old && pane != null && !a.topic) {
+      if (!old && pane != null) {
         // Pane numbers are used again, so this counts once, and only for a while.
         const l = this.db.one("select * from launch where pane = ?", pane);
-        if (l && now - l.at < 10 * 60_000) a.topic = l.topic;
+        if (l && now - l.at < 10 * 60_000 && (!a.topic || a.topic === l.topic)) Object.assign(a, { topic: l.topic, subject: l.subject, began: l.began });
         this.db.run("delete from launch where pane = ?", pane);
       }
       const t = old && a.name && a.name !== old.name ? this.topic(old.topic) : null;
@@ -105,14 +174,34 @@ export class Store {
       if (old) this.db.set("agent", id, { name: a.name || undefined, folder: a.folder || undefined, transcript: a.transcript || undefined, tools: a.tools || undefined, seen: Math.max(old.seen, a.seen ?? now) });
       else {
         const topic = a.topic || this.makeTopic({ title: a.name || UNNAMED, folder: a.folder ?? "" }).id;
-        this.db.insert("agent", { id, provider: a.provider, session: a.session, topic, name: a.name ?? "", folder: a.folder ?? "", transcript: a.transcript ?? "", tools: a.tools ?? "", joined: a.joined ?? now, seen: a.seen ?? now });
+        this.db.insert("agent", { id, provider: a.provider, session: a.session, topic, name: a.name ?? "", folder: a.folder ?? "", transcript: a.transcript ?? "", tools: a.tools ?? "", joined: a.joined ?? now, seen: a.seen ?? now, subject: a.subject ?? "", began: a.began ?? "" });
       }
       return this.agent(id)!;
     });
   }
-  /** Puts an agent on another topic. What it filed before stays where it was filed. */
+  /** The agent a line in the log set going beside another, null while it has not shown up. */
+  begunBy(line: Id): Agent | null { return line ? (this.db.one("select * from agent where began = ?", line) as Agent | null) : null; }
+  /** When a tab said that it starts that agent, 0 when none did or the agent is there. */
+  launchOf(line: Id): number { return this.db.one("select at from launch where began = ?", line)?.at ?? 0; }
+  /** Its part of the topic is finished or was taken back. */
+  partOver(agent: Id, over = this.clock()) { this.change(() => this.db.run("update agent set over = ? where id = ? and subject <> ''", over, agent)); }
+  /** Puts an agent on another topic, as one that has the whole of it. What it filed before stays where it was filed. */
   move(agent: Id, topic: Id): Done {
-    return this.change(() => (!this.topic(topic) ? no("that topic is gone") : this.db.set("agent", agent, { topic, joined: this.clock() }) ? { ok: true } : no("no such agent")));
+    return this.change(() => {
+      const a = this.agent(agent);
+      if (!a || !this.topic(topic)) return no(a ? "that topic is gone" : "no such agent");
+      this.db.set("agent", agent, { topic, joined: this.clock(), subject: "", began: "", over: 0 });
+      return { ok: true };
+    });
+  }
+  /** What an agent has open comes to the topic it is on now: its questions, its tasks and the words on their way to it. */
+  bring(agent: Id) {
+    this.change(() => {
+      const topic = this.agent(agent)!.topic;
+      for (const q of this.open()) if (q.agent === agent) { this.db.set("question", q.id, { topic }); for (const m of this.onCard(q.id)) this.tag(m.id, [topic]); }
+      this.db.run("update task set topic = ? where agent = ? and ended = 0", topic, agent);
+      this.db.run("update delivery set topic = ? where agent = ? and state = 'waiting'", topic, agent);
+    });
   }
 
   // ---- the log ----
@@ -187,6 +276,8 @@ export class Store {
   /** Acts that wait for a yes, oldest first, and those whose words are still on their way. */
   held(): Message[] { return this.read(this.db.all("select * from message where kind = 'act' and data ->> 'state' = 'asking' order by at, seq")); }
   underWay(): Message[] { return this.read(this.db.all("select * from message where kind = 'act' and data ->> 'state' = 'doing' and data ->> 'delivery' <> '' order by at, seq")); }
+  /** The lines of agents that were to begin beside another and have not shown up yet. */
+  partsComing(): Message[] { return this.read(this.db.all("select * from message where kind = 'act' and data ->> 'do' = 'second' and data ->> 'state' = 'doing' order by at, seq")); }
   /** Everything written after a place in the log. */
   after(seq: number, most = 1000): Message[] { return this.read(this.db.all("select * from message where seq > ? order by seq limit ?", seq, most)); }
   onCard(card: Id): Message[] { return this.read(this.db.all("select * from message where card = ? or id = ? order by at, seq", card, card)); }
@@ -249,7 +340,8 @@ export class Store {
       const q = this.question(id);
       if (!q) return no("there is no such question");
       if (q.settled) return no("it is settled");
-      if (this.agent(agent)?.topic !== q.topic && q.agent !== agent) return no("it belongs to another topic");
+      const other = this.others(q, agent);
+      if (other) return no(other);
       const options = p.options?.length ? p.options : q.asked.options, fresh = !!p.options?.length;
       const pick = p.pick ?? (options.some(o => o.label === q.asked.pick?.label) ? q.asked.pick : null), bad = this.choices(options, pick);
       if (bad) return no(bad);
@@ -287,12 +379,18 @@ export class Store {
       return { ok: true };
     });
   }
+  /** Why a question is not this agent's to change, "" when it is. One whose agent has gone or is done is for the first agent of the topic. */
+  private others(q: Question, agent: Id): string {
+    const me = this.agent(agent), asker = this.agent(q.agent);
+    return q.agent === agent ? "" : me?.topic !== q.topic ? "it belongs to another topic" : me.subject || (asker?.subject && !asker.over) ? "it is the question of another agent on this topic; tell that one with tell_agent" : "";
+  }
   withdraw(id: Id, agent: Id): Done {
     return this.change(() => {
       const q = this.question(id);
       if (!q) return no("there is no such question");
       if (q.settled) return no("it is settled already");
-      if (this.agent(agent)?.topic !== q.topic && q.agent !== agent) return no("it belongs to another topic");
+      const other = this.others(q, agent);
+      if (other) return no(other);
       this.settle(q, { how: "withdrawn", at: this.clock(), rev: q.asked.rev, option: "", words: "", pictures: [] }, "agent");
       return { ok: true };
     });
@@ -358,27 +456,40 @@ export class Store {
   // ---- words on their way ----
 
   /** Puts words on their way to an agent and gives their id. */
-  send(d: { topic: Id; text: string; agent?: Id; message?: Id; card?: Id; wants?: boolean; pictures?: string[] }): Id {
+  send(d: { topic: Id; text: string; agent?: Id; message?: Id; card?: Id; wants?: boolean; pictures?: string[]; auto?: boolean; sender?: Id }): Id {
     return this.change(() => {
       const now = this.clock(), id = this.db.id(now);
-      this.reopen(d.topic);
+      if (!d.sender && !d.auto) this.reopen(d.topic);
       // An agent isn't woken when its question is closed, so it hears of it now.
       const last = d.agent ? this.db.one("select max(created) at from delivery where agent = ?", d.agent)?.at ?? 0 : 0;
       const shut = d.agent ? this.db.all("select id, (select text from asked where question = id and asked.rev = question.rev) text from question where agent = ? and how = 'closed' and settled_at >= ?", d.agent, last) : [];
-      this.db.insert("delivery", { aside: shut.map(q => `The user closed your question ${q.id} without an answer: "${q.text}"`).join("\n"), id, topic: d.topic, agent: d.agent ?? "", message: d.message ?? "", card: d.card ?? "", text: d.text, wants: !!d.wants, pictures: d.pictures ?? [], created: now, changed: now });
+      this.db.insert("delivery", { aside: shut.map(q => `The user closed your question ${q.id} without an answer: "${q.text}"`).join("\n"), id, topic: d.topic, agent: d.agent ?? "", message: d.message ?? "", card: d.card ?? "", text: d.text, wants: !!d.wants, auto: !!d.auto, sender: d.sender ?? "", pictures: d.pictures ?? [], created: now, changed: now });
       // What waited for the user has their word now, and its agent goes on.
-      if (d.agent) this.db.run("update task set waits = null, moved = ? where topic = ? and agent = ? and ended = 0 and waits ->> 'on' = 'you'", now, d.topic, d.agent);
+      if (d.agent && !d.auto && !d.sender) this.db.run("update task set waits = null, moved = ? where topic = ? and agent = ? and ended = 0 and waits ->> 'on' = 'you'", now, d.topic, d.agent);
+      // Whoever gives it more to do, its part goes on.
+      if (d.agent && !d.auto) this.partOver(d.agent, 0);
       return id;
+    });
+  }
+  /** What waits for one agent goes to another instead, after what that one was sent already. News that was for the first alone is dropped. */
+  passTo(from: Id, to: Id) {
+    this.change(() => {
+      for (const d of this.waiting()) if (d.agent === from) {
+        if (d.auto || !to) this.mark(d.id, "failed", "its agent was stopped");
+        else this.db.set("delivery", d.id, { agent: to, created: Math.max(d.created, this.clock() + 1) });
+      }
     });
   }
   /** Answers that could not be delivered since a moment, and that no line tells of yet. */
   lost(since: number): Delivery[] { return this.db.all("select * from delivery d where state = 'failed' and card <> '' and changed >= ? and not exists (select 1 from message where kind = 'act' and (data ->> 'delivery' = d.id or data ->> 'carries' = d.id))", since).map(asDelivery); }
   delivery(id: Id): Delivery | null { const r = this.db.one("select * from delivery where id = ?", id); return r && asDelivery(r); }
+  /** Whether words went to an agent, or began to, in the last so many milliseconds. */
+  justSent(agent: Id, ms: number): boolean { return !!this.db.one("select 1 from delivery where agent = ? and state <> 'failed' and changed > ? limit 1", agent, this.clock() - ms); }
   waiting(): Delivery[] { return this.db.all("select * from delivery where state = 'waiting' order by created").map(asDelivery); }
   /** The latest words for an agent, oldest first. */
   deliveriesTo(agent: Id, most = 200): Delivery[] { return this.db.all("select * from (select * from delivery where agent = ? order by created desc, rowid desc limit ?) order by created", agent, most).map(asDelivery); }
-  /** The last words that reached each agent on a topic: what set it off. */
-  lastTo(agent: Id): Delivery | null { const r = this.db.one("select * from delivery where agent = ? and state in ('sent', 'arrived') order by changed desc limit 1", agent); return r && asDelivery(r); }
+  /** The user's last words that reached an agent. */
+  lastTo(agent: Id): Delivery | null { const r = this.db.one("select * from delivery where agent = ? and not auto and sender = '' and state in ('sent', 'arrived') order by changed desc limit 1", agent); return r && asDelivery(r); }
   /** `agent` is the one it went to, when that is another than it was meant for. What has arrived stays arrived. */
   mark(id: Id, state: Delivery["state"], why = "", agent?: Id): Done {
     return this.change(() => {

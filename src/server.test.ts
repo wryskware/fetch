@@ -4,7 +4,9 @@ import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "no
 import { connect } from "node:net";
 import { join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
+import { Row } from "./row";
 import { pageKey } from "./server";
+import { Settings } from "./settings";
 import type { Store } from "./store/store";
 import { cleanUp, deferred, HOUR, picture, rig, settle, tempHome, until, within, type Turn } from "./testing/page-rig";
 
@@ -26,7 +28,7 @@ async function busy() {
   const started = store.say({ who: "fetch", kind: "act", text: "Started Site rebuild", about: [site.id], data: { state: "done", do: "start", made: site.id, undo: site.id } }).id;
   const p = r.open(), seen = (await (await p.events()).next()).kept.queue[0].pictures[0].id as string;
   await settle();
-  const posts: Record<string, object> = { "/later": { id: late }, "/pick": { id: q, label: "A" }, "/close": { id: shut }, "/confirm": { id: act, yes: true }, "/stop": { id: started }, "/go": { agent: lake.agent }, "/model": { args: "claude-two" }, "/back": {}, "/sit": { asked: true }, "/star": { id: site.id, on: true }, "/arrange": { order: [""] }, "/clear": { topics: [pier.id], shells: [], at: r.clock.now + HOUR }, "/bring": { topics: [pier.id] }, "/say": { text: "how is it going?" } };
+  const posts: Record<string, object> = { "/later": { id: late }, "/pick": { id: q, label: "A" }, "/close": { id: shut }, "/confirm": { id: act, yes: true }, "/stop": { id: started }, "/go": { agent: lake.agent }, "/anew": { agent: lake.agent, how: "now" }, "/model": { args: "claude-two" }, "/back": {}, "/sit": { asked: true }, "/star": { id: site.id, on: true }, "/rename": { id: site.id, name: "Site, rebuilt" }, "/arrange": { order: [""] }, "/clear": { topics: [pier.id], shells: [], at: r.clock.now + HOUR }, "/bring": { topics: [pier.id] }, "/say": { text: "how is it going?" } };
   return { r, p, lake: lake.id, posts, seen, state: async () => JSON.stringify([everything(store), r.agents.did, r.told, r.kept(), (await (await p.events()).next()).own]) };
 }
 
@@ -207,7 +209,7 @@ test("a new page gets everything; after that each page gets only the parts that 
   const typing = deferred(), r = rig({ turns: [async t => { t.writes("Nine"); await typing.promise; return "Nine metres."; }] }), lake = r.topic("Lake survey", {}, "working");
   r.store.say({ who: "you", kind: "said", text: "good morning" });
   const p = r.open(), first = await p.events();
-  expect(Object.keys(await first.next()).sort()).toEqual(["doing", "kept", "live", "own", "update"]);
+  expect(Object.keys(await first.next()).sort()).toEqual(["doing", "kept", "live", "own", "stream", "update"]);
   // Told of a change where there is none, it says nothing of it: what comes next has only what did change.
   const nothing = () => { for (const part of ["kept", "live", "doing"] as const) r.fetch.changed(part); };
   await settle(); // the first look at the agents
@@ -228,7 +230,7 @@ test("a new page gets everything; after that each page gets only the parts that 
 
   // A page that opens later has all of it at once, and the first one hears nothing of that.
   const second = await p.events(), whole = await second.next();
-  expect(Object.keys(whole).sort()).toEqual(["doing", "kept", "live", "own", "update"]);
+  expect(Object.keys(whole).sort()).toEqual(["doing", "kept", "live", "own", "stream", "update"]);
   expect(whole).toMatchObject({ own: own.own, kept: kept.kept, live: live.live });
   await p.post("/say", { text: "how deep is it?" });
   for (const page of [first, second]) expect((await page.till(x => x.doing?.[""]?.words)).doing).toEqual({ "": { what: "writing", words: "Nine" } });
@@ -331,6 +333,23 @@ test("what makes no sense is refused with a reason, not dropped and not a crash"
   expect((await p.get("/")).status).toBe(200);
 });
 
+test("a restart that waits shows at its agent on the page until it is taken back; one that can't be is refused with a reason", async () => {
+  const r = rig(), { agent } = r.topic("Lake survey", {}, "working"), p = r.open(), page = await p.events(), shown = (x: any) => x.live?.agents.find((a: { id: string }) => a.id === agent)?.restarts;
+  const anew = (how: string, id = agent) => p.post("/anew", { agent: id, how });
+  expect(await (await anew("rest")).json()).toMatchObject({ ok: true, waits: expect.stringContaining("working") });
+  await page.till(x => shown(x)?.includes("working"));
+  expect((await anew("never")).status).toBe(200);
+  await page.till(x => x.live && !shown(x));
+  expect(r.agents.did).toEqual([]);
+  expect(await (await anew("now")).json()).toMatchObject({ ok: true, waits: "" });
+  expect(r.agents.did).toEqual([`restart ${agent}`]);
+  r.agents.fails = "Corgi refused";
+  for (const [id, why] of [[agent, "Corgi refused"], ["claude:nobody", "ended"], ["", "ended"]] as const) {
+    const no = await anew("now", id);
+    expect([id, no.status >= 400 && no.status < 500, await reason(no)]).toEqual([id, true, expect.stringContaining(why)]);
+  }
+});
+
 // ---- 6: the user's own order, and clearing up ----
 
 test("order and stars given by the page are on it after Fetch was closed and opened again; a star on nothing is refused", async () => {
@@ -342,6 +361,23 @@ test("order and stars given by the page are on it after Fetch was closed and ope
   await first.end();
   const kept = (await (await rig({ dir, file: true }).open().events()).next()).kept;
   expect([kept.order, kept.projects.filter((x: any) => x.star).map((x: any) => x.id), kept.topics.filter((x: any) => x.star).map((x: any) => x.id)]).toEqual([[k, "", h], [h], [sky]]);
+});
+
+test("a name given by the page is on it at once, for a topic and a project; one that can't be is refused with a sentence and changes nothing", async () => {
+  const r = rig(), [h, k] = ["Harbour", "Keyboard"].map(n => r.store.project(n, `/w/${n}`).id) as [string, string], sky = r.topic("Night sky", { project: h }).id;
+  r.topic("Tilt", { project: k });
+  const p = r.open(), page = await p.events(), named = (x: any, id: string) => [...x.projects, ...x.topics].find((y: any) => y.id === id), rename = (id: unknown, name: unknown) => p.post("/rename", { id, name });
+  await page.next();
+  for (const [id, name] of [[sky, "Boat race"], [h, "The <b>port</b>"], [h, "THE <b>PORT</b>"]] as const) {
+    expect((await rename(id, name)).status).toBe(200);
+    await page.till(x => x.kept && [named(x.kept, id).title, named(x.kept, id).name].includes(name));
+  }
+  const before = everything(r.store);
+  for (const [id, name] of [["gone", "X"], ["", "X"], [undefined, "X"], [h, ""], [h, " \n "], [h, undefined], [h, 7], [sky, ""], [h, "x".repeat(5000)], [sky, "x".repeat(5000)], [h, " keyBOARD "]]) {
+    const no = await rename(id, name);
+    expect([id, String(name).slice(0, 12), no.status >= 400 && no.status < 500, await reason(no)]).toEqual([id, String(name).slice(0, 12), true, expect.stringMatching(/^[A-Z].+\.$/)]);
+  }
+  expect(everything(r.store)).toBe(before);
 });
 
 test("the look for clearing up names a shell's folder without the way there, and a clearing closes what the page ticked and says what came of it", async () => {
@@ -357,4 +393,89 @@ test("the look for clearing up names a shell's folder without the way there, and
   r.agents.did = [];
   expect(await (await p.post("/clear", { topics: [lake.id, site.id], shells: [5], at: seen.at })).json()).toMatchObject({ topics: [lake.id], tabs: 2, stay: [{ title: "Site rebuild" }] });
   expect(r.agents.did).toEqual([`shut ${lake.agent}`, "shut 5"]);
+});
+
+// ---- the settings, and pages that call the user themselves ----
+
+const FILE = { colour: "blue", assistant: { model: "claude-one", effort: "low" }, agents: [{ name: "One", agent: "claude", model: "claude-one", effort: "low", for: "" }, { name: "Two", agent: "claude", model: "claude-two", effort: "low", for: "" }], default: "One", folders: {}, relay: "https://relay.example/in" };
+/** Who may not ask, by the headers they come with. */
+const strangers = { "no cookie": { Cookie: "" }, "another origin": { Origin: "http://evil.example" }, "no origin": { Origin: "" }, "another host": { Host: "evil.example" }, "a form": { "Content-Type": "text/plain" } };
+
+test("the page gets the settings without the relay's token and changes the version it names; after a change elsewhere it gets how it is now", async () => {
+  const dir = tempHome(), path = join(dir, "own", "config.json"), read = () => readFileSync(path, "utf8"), write = (v: unknown) => writeFileSync(path, typeof v === "string" ? v : JSON.stringify(v));
+  mkdirSync(join(dir, "own"));
+  write(FILE);
+  const p = rig({ dir, page: { settings: new Settings(path) } }).open(), drop = { do: "drop-agent", name: "Two" };
+  expect((await p.json("/settings")).token).toBe(false);
+  writeFileSync(join(dir, "own", "relay-token"), "s3cret-word\n");
+  const first = await p.json("/settings");
+  expect(first).toMatchObject({ broken: "", relay: FILE.relay, token: true, default: "One" });
+  for (const [who, h] of Object.entries(strangers)) {
+    expect([who, (await p.post("/settings", { mark: first.mark, change: drop }, h)).status]).toEqual([who, 403]);
+    if ("Cookie" in h || "Host" in h) expect([who, (await p.get("/settings", h)).status]).toEqual([who, 403]);
+  }
+  expect(read()).toBe(JSON.stringify(FILE));
+  // Somebody writes in the file meanwhile.
+  write({ ...FILE, colour: "red", default: "Two" });
+  const there = read(), late = await p.post("/settings", { mark: first.mark, change: { do: "assistant", model: "claude-two", effort: "high" } }), told = await late.text(), { error, now } = JSON.parse(told);
+  expect([late.status, error, now.default, now.token]).toEqual([409, expect.stringMatching(/\w/), "Two", true]);
+  expect(read()).toBe(there);
+  const taken = await p.post("/settings", { mark: now.mark, change: { do: "drop-agent", name: "One" } }), all = await taken.text(), after = JSON.parse(all).now;
+  expect([taken.status, after.agents.map((a: { name: string }) => a.name)]).toEqual([200, ["Two"]]);
+  expect(JSON.parse(read())).toEqual({ ...FILE, colour: "red", default: "Two", agents: [FILE.agents[1]] });
+  expect(after).toEqual(await p.json("/settings")); // so the next change can be made on it
+  write("{ broken");
+  const broken = await p.post("/settings", { mark: after.mark, change: drop }), words = await broken.text();
+  expect([broken.status, JSON.parse(words).now.broken, read()]).toEqual([409, expect.stringMatching(/\w/), "{ broken"]);
+  for (const text of [JSON.stringify(first), told, all, words]) expect(text).not.toContain("s3cret-word");
+});
+
+test("Fetch's row in Corgi rings for a question only while no open page calls for questions, and a page that comes or goes rings nothing", async () => {
+  const r = rig(), lake = r.topic("Lake survey"), p = r.open(), row = new Row(), said: string[][] = [];
+  // As `main.ts` does it.
+  const tally = () => { const s = row.says(r.fetch.queue().length + r.fetch.holds().length, p.calls()); if (s) said.push(s); };
+  r.fetch.on(k => { if (k === "kept") tally(); });
+  tally();
+  const attention = (s: string[] = []) => s[s.indexOf("--attention") + 1];
+  /** Whether a new question makes the row ring. It is settled again after that. */
+  const rings = async () => {
+    said.length = 0;
+    const { id } = ok(r.store.ask(lake.agent, { kind: "look", text: "Which blue?", options: [{ label: "A", line: "dark" }] }));
+    await until("the row says so", () => said.length);
+    const how = attention(said[0]);
+    expect(["none", "needs_input"]).toContain(how!);
+    await p.post("/close", { id });
+    await until("the row is cleared", () => said.length > 1);
+    expect(said.slice(1)).toEqual([["--clear"]]);
+    return how === "needs_input";
+  };
+  const alerts = (body: object, h = {}) => p.post("/alerts", body, h).then(a => a.status), page = await p.events(), stream = ((await page.next()) as { stream?: string }).stream!;
+  expect(await rings()).toBe(true); // it is open, and doesn't call
+  for (const h of Object.values(strangers)) expect(await alerts({ stream, on: true }, h)).toBe(403);
+  for (const body of [{ stream: "someone", on: true }, { stream: "", on: true }, { on: true }, { stream, on: "yes" }]) await alerts(body);
+  expect(await rings()).toBe(true);
+  expect(await alerts({ stream, on: true })).toBe(200);
+  expect(await rings()).toBe(false);
+  await alerts({ stream, on: false });
+  expect(await rings()).toBe(true);
+  await alerts({ stream, on: true });
+  // Something waits while the page goes, comes back and goes: none of that is news to Corgi.
+  said.length = 0;
+  ok(r.store.ask(lake.agent, { kind: "look", text: "Which red?", options: [] }));
+  await until("the row says so", () => said.length);
+  expect(said.map(attention)).toEqual(["none"]);
+  page.close();
+  await until("the page is gone", () => !p.calls());
+  await alerts({ stream, on: true }); // too late
+  expect(p.calls()).toBe(false);
+  const second = await p.events();
+  await alerts({ stream: ((await second.next()) as { stream?: string }).stream, on: true });
+  r.fetch.changed();
+  second.close();
+  await until("the second page is gone", () => !p.calls());
+  r.fetch.changed();
+  expect(said).toHaveLength(1);
+  ok(r.store.ask(lake.agent, { kind: "look", text: "Which green?", options: [] }));
+  await until("the row says so", () => said.length > 1);
+  expect(said.map(attention)).toEqual(["none", "needs_input"]);
 });

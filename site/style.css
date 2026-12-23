@@ -1,0 +1,119 @@
+/* The fonts are Adobe's, Hobeaux and Aglet Sans, and may only come from Adobe. Inter stands in when they don't. */
+/* Fetch's own colours. As there: what is warm waits for you, and nothing else is. */
+@font-face { font-family: Inter; src: url(inter.woff2) format("woff2"); font-weight: 100 900; font-display: swap; }
+@font-face { font-family: "JetBrains Mono"; src: url(mono.woff2) format("woff2"); font-weight: 100 800; font-display: swap; }
+:root {
+  color-scheme: dark;
+  --ground: #0e0c1c; --side: #161329; --line: #38325c; --text: #d6d2ee; --dim: #9a93bd; --bright: #f1eeff; --name: #ff4fd8; --cool: #3fd8e8; --warm: #ffb454; --ink: #1b1206;
+  --head: hobeaux, Inter, system-ui, sans-serif;
+  font: 18px/1.6 aglet-sans, Inter, system-ui, sans-serif;
+  scroll-behavior: smooth;
+}
+* { box-sizing: border-box; margin: 0; }
+body { background: var(--ground); color: var(--text); overflow-x: hidden; position: relative; }
+.in { width: min(1120px, 100% - 48px); margin-inline: auto; }
+a { color: inherit; text-underline-offset: 4px; text-decoration-color: var(--line); }
+a:hover { text-decoration-color: currentColor; }
+:focus-visible { outline: 2px solid var(--cool); outline-offset: 3px; border-radius: 6px; }
+img { display: block; max-width: 100%; height: auto; }
+
+body > header { display: flex; align-items: baseline; justify-content: space-between; gap: 24px; padding: 28px 0; }
+.name { color: var(--name); font: 700 28px/1.2 var(--head); letter-spacing: -.012em; text-decoration: none; }
+nav { display: flex; gap: 28px; font-size: 16px; }
+nav a, footer a { color: var(--dim); text-decoration: none; }
+nav a:hover, footer a:hover { color: var(--bright); }
+
+.first { padding-top: clamp(28px, 6vw, 64px); }
+h1 { font: 700 clamp(58px, 11.300vw, 134px)/.95 var(--head); letter-spacing: -.012em; color: var(--bright); text-wrap: balance; }
+.lead { font-size: clamp(20px, 2.300vw, 27px); line-height: 1.4; max-width: 30em; padding-top: 28px; text-wrap: pretty; }
+.lead em { font-style: normal; color: var(--warm); }
+.with { padding-top: 14px; color: var(--dim); max-width: none; }
+.with a, .corgi a { color: var(--bright); text-decoration-color: var(--dim); }
+.go { display: flex; flex-wrap: wrap; align-items: center; gap: 14px 20px; padding: 34px 0 52px; color: var(--dim); font-size: 16px; }
+.button { background: var(--warm); color: var(--ink); font-weight: 700; font-size: 18px; border-radius: 12px; padding: 13px 24px; text-decoration: none; }
+.button:hover { background: #ffc677; }
+
+.stage { width: min(1320px, 100% - 48px); margin-inline: auto; }
+#frame { position: relative; border: 1px solid var(--line); border-radius: 18px; overflow: hidden; background: var(--ground); cursor: pointer; }
+#frame img { width: 100%; }
+/* As large inside as it is in the picture, however wide the frame is. */
+#frame iframe { position: absolute; left: 0; top: 0; width: calc(100% / var(--by, 1)); height: calc(100% / var(--by, 1)); transform: scale(var(--by, 1)); transform-origin: 0 0; border: 0; opacity: 0; }
+#frame.here { cursor: auto; }
+#frame.here iframe { opacity: 1; }
+.stage figcaption { padding: 18px 4px 0; color: var(--dim); font-size: 16px; }
+#lines button { font: inherit; color: var(--bright); background: #201b3e; border: 0; border-radius: 12px; padding: 5px 13px; margin: 0 2px 8px; cursor: pointer; }
+#lines button:hover { background: #2c2554; }
+#string { position: absolute; left: 0; top: 0; pointer-events: none; overflow: visible; z-index: 1; }
+#string path { fill: none; stroke: var(--warm); stroke-width: 3; stroke-dasharray: 1; stroke-dashoffset: 0; }
+#string circle { fill: var(--warm); }
+@media (prefers-reduced-motion: no-preference) {
+  #string.new path { animation: run 1s .35s cubic-bezier(.5, 0, .2, 1) backwards; }
+  #string.new circle:last-child { animation: land .25s 1.25s backwards; }
+  @keyframes run { from { stroke-dashoffset: 1; } }
+  @keyframes land { from { opacity: 0; } }
+}
+@media (prefers-reduced-motion: reduce) { :root { scroll-behavior: auto; } }
+
+section:not(.first) { padding-top: clamp(84px, 11vw, 148px); }
+h2 { font: 700 clamp(34px, 4.400vw, 54px)/1.07 var(--head); letter-spacing: -.012em; color: var(--bright); text-wrap: balance; }
+h2 + p { padding-top: 20px; }
+p + p { padding-top: 14px; }
+p { max-width: 34em; text-wrap: pretty; }
+.under { color: var(--dim); font-size: 16.500px; }
+.pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.300fr); gap: clamp(28px, 5vw, 68px); align-items: center; }
+.pair.turned { grid-template-columns: minmax(0, 1fr) minmax(0, 1.500fr); }
+.pair img, .views img { border: 1px solid var(--line); border-radius: 16px; }
+.pair > .small { width: 340px; justify-self: center; }
+
+.night { list-style: none; padding: 0; margin-top: 52px; display: grid; grid-template-columns: repeat(4, 1fr); border-top: 2px solid var(--line); }
+.night li { position: relative; padding: 26px 28px 0 0; font-size: 17px; }
+.night li::before { content: ""; position: absolute; left: 0; top: -8px; width: 14px; height: 14px; border-radius: 50%; background: var(--c); }
+.night b { display: block; color: var(--c); font-size: 19px; font-weight: 700; padding-bottom: 4px; }
+
+.views { display: grid; grid-template-columns: repeat(3, 1fr); gap: 24px; margin-top: 40px; }
+.views figcaption { padding-top: 14px; color: var(--dim); font-size: 16.500px; }
+.views b { color: var(--bright); }
+
+.both { position: relative; width: min(1320px, 100% - 48px); margin: 52px auto 0; display: grid; grid-template-columns: minmax(0, 300fr) minmax(0, 930fr); gap: clamp(48px, 6.500vw, 90px); align-items: end; }
+.theirs > b { display: block; font-size: 19px; font-weight: 700; color: var(--name); padding: 0 0 10px 4px; }
+.window > b { color: #7bf1a8; }
+.theirs img, #corgi { border: 1px solid var(--line); border-radius: 14px; width: 100%; }
+#corgi { display: block; background: #121418; border-color: #505a65; font: 16.660px "JetBrains Mono", ui-monospace, monospace; white-space: pre; }
+#corgi image { border: 0; }
+#ties { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
+#ties path { fill: none; stroke-width: 2.500; }
+.through { list-style: none; display: grid; grid-template-columns: repeat(4, 1fr); gap: 28px; padding: 44px 0 0; font-size: 17px; }
+.through li { padding: 0; }
+.through b { color: var(--bright); }
+.corgi > .under { padding-top: 30px; max-width: none; }
+.with img { display: inline-block; vertical-align: -6px; margin-right: 5px; }
+@media (prefers-reduced-motion: no-preference) { .busy { animation: busy 1.600s ease-in-out infinite; } @keyframes busy { 50% { opacity: .35; } } }
+
+.needs { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: clamp(32px, 6vw, 80px); align-items: end; }
+ul { padding: 10px 0 0 20px; }
+li { padding-top: 6px; }
+pre { background: var(--side); border: 1px solid var(--line); border-radius: 16px; padding: 24px 28px; overflow-x: auto; color: var(--bright); font: 15px/1.8 "JetBrains Mono", ui-monospace, monospace; font-variant-ligatures: none; }
+pre code { font: inherit; }
+pre i { font-style: normal; color: var(--dim); }
+p code { font: .92em "JetBrains Mono", ui-monospace, monospace; color: var(--bright); }
+pre + p { padding-top: 16px; }
+
+footer { display: flex; flex-wrap: wrap; align-items: baseline; gap: 12px 28px; margin-top: 130px !important; padding: 28px 0 48px; border-top: 1px solid var(--line); font-size: 16px; }
+.last { margin-left: auto; }
+
+@media (max-width: 860px) {
+  .both { grid-template-columns: minmax(0, 1fr); }
+  .window { overflow: hidden; }
+  #corgi { width: 250%; border-radius: 14px 0 0 14px; }
+  .through { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  #ties { display: none; }
+  .pair, .pair.turned, .needs { grid-template-columns: minmax(0, 1fr); }
+  .pair > :is(img, picture) { order: 2; }
+  .pair picture img { width: 100%; max-width: 430px; margin: 0 auto; }
+  .views { grid-template-columns: minmax(0, 1fr); }
+  .night { grid-template-columns: minmax(0, 1fr); border-top: 0; border-left: 2px solid var(--line); margin-left: 7px; }
+  .night li { padding: 0 0 30px 28px; }
+  .night li::before { left: -8px; top: 9px; }
+  .stage picture img { max-width: 430px; margin: 0 auto; }
+  nav a:first-child, nav a:nth-child(2) { display: none; }
+}

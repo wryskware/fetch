@@ -1,17 +1,15 @@
-// What the mod passes on by itself: the thread's own checklist and the labd jobs it sends off. The tools beneath are fakes that answer as Claude Code's own do,
+// What the mod passes on by itself: the thread's own checklist. The tools beneath are fakes that answer as Claude Code's own do,
 // and the `fetch` program is a fake that remembers what it was given.
 
 import { describe, expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
-import { jobsOf } from '../hooks/checklist'
 
 type Sent = { steps: { text: string; done: boolean }[]; now: string }
 type Answer = { result?: unknown; isError?: true; deny?: string }
 type World = {
   /** The checklists the program was given, in order. */
   lists: Sent[]
-  jobs: string[][]
   /** What a tool answers, in place of the fake's own. */
   answers: Record<string, Answer>
   /** Runs of the program end only once this has. */
@@ -22,7 +20,7 @@ type World = {
 }
 
 function world(on: On, init: Partial<World> = {}) {
-  const w: World = { lists: [], jobs: [], answers: {}, gate: Promise.resolve(), isMissing: false, before: [], ...init }
+  const w: World = { lists: [], answers: {}, gate: Promise.resolve(), isMissing: false, before: [], ...init }
   const clock = mock.clock(on, { now: 0 })
   let ids = w.before.filter(u => u.tool === 'TaskCreate').length
   mock.env(on, { FETCH_EXE: '/opt/fetch/fetch' })
@@ -30,7 +28,6 @@ function world(on: On, init: Partial<World> = {}) {
   on('process.run', async (_, e) => {
     const [exe, command, ...args] = e.argv
     if (command === 'checklist') w.lists.push(JSON.parse(e.init?.stdin ?? 'null'))
-    if (command === 'job') w.jobs.push(args)
     await w.gate
     return w.isMissing ? { deny: `spawn ${exe} ENOENT` } : { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
   })
@@ -135,44 +132,8 @@ describe('the checklist', () => {
   })
 })
 
-describe('jobs', () => {
-  const ONE = '1222-143000-lake-1a2b', TWO = '1222-143001-lake_two-3c4d'
-
-  test('are those a command sent off, however it calls lab, each once', () => {
-    const printed = `submitted ${ONE}\nqueued ${TWO} (after ${ONE})`
-    for (const command of ['lab submit --label lake -- ./run.sh', 'cd /w && lab quick -- make', '(lab submit x)', 'ID=$(lab submit x); echo $ID', '~/bin/lab submit x', 'make\nlab submit x',
-      `lab submit --label "a 'lake'" -- sh -c 'make "all"'`, 'cat > job.sh <<EOF\nmake\nEOF\nlab submit job.sh', "cat > job.sh <<'EOF'\nit's\nEOF\nlab submit job.sh"])
-      expect([command, jobsOf(command, printed)]).toEqual([command, [ONE, TWO]])
-    expect(jobsOf('lab submit x', 'the queue is full, 1222-143000')).toEqual([])
-  })
-
-  test('are none when the submit is only text, or something else ran', () => {
-    for (const command of ['echo "lab submit x"', "grep -r 'lab submit' docs", 'echo "say \\"x\\"; lab submit x"', "cat > notes.md <<'EOF'\nThen run:\nlab submit x\nEOF", 'cat > notes.md <<-EOF\n\tlab submit x\n\tEOF\necho ok', 'lab status', 'collab submit x', 'git submit'])
-      expect([command, jobsOf(command, `${ONE} running`)]).toEqual([command, []])
-  })
-
-  test('are found also when an apostrophe stands in a text before the submit', () => {
-    expect(jobsOf(`echo "it's built" && lab submit --label lake -- 'make all'`, `submitted ${ONE}`)).toEqual([ONE])
-  })
-
-  test('are passed on from what the submit printed, and not from a command that failed', async ($, on) => {
-    const { w, clock } = world(on)
-    w.answers.Bash = { result: { stdout: `submitted ${ONE}\n`, stderr: '' } }
-    await use($, 'Bash', { command: 'lab submit -- make' })
-    await clock.settle()
-    expect(w.jobs).toEqual([[ONE]])
-    await use($, 'Bash', { command: 'cat notes.md' })
-    w.answers.Bash = { result: { stdout: ONE, stderr: 'no' }, isError: true }
-    await use($, 'Bash', { command: 'lab submit -- make' })
-    await clock.settle()
-    expect(w.jobs).toEqual([[ONE]])
-  })
-})
-
 describe("the thread's own call", () => {
-  const JOB = '1222-143000-lake-1a2b'
   const calls: [string, Record<string, unknown>, unknown][] = [
-    ['Bash', { command: 'lab submit -- make' }, { stdout: `submitted ${JOB}`, stderr: '' }],
     ['TodoWrite', { todos: [todo('dig')] }, { oldTodos: [], newTodos: [todo('dig')] }],
     ['TaskCreate', { subject: 'dig', description: 'dig' }, { task: { id: '1', subject: 'dig' } }],
   ]
@@ -188,7 +149,7 @@ describe("the thread's own call", () => {
     }
     open()
     await clock.settle()
-    expect(w.lists.length + w.jobs.length).toBeGreaterThan(0)
+    expect(w.lists.length).toBeGreaterThan(0)
   })
 
   test('is answered unchanged when its result is not of the form expected, or it was refused', async ($, on) => {

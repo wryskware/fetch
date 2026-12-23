@@ -61,12 +61,17 @@ export class Post {
 
   private whom(d: Delivery, here: Map<Id, Seat>): To {
     const { store, claims } = this.o, own = here.get(d.agent);
+    // News for one session. Nobody else waits for it, and it opens no tab.
+    if ((d.auto || d.sender) && store.topic(d.topic)?.closed) return { never: "its topic was closed" };
     if (own) return { seat: own };
+    if (d.auto) return { never: "its agent's tab is closed" };
     if (d.agent && claims.opening(d.agent) === "coming") return { later: "its session is being picked up again", agent: d.agent };
-    const on = store.agentsOn(d.topic).reverse(), awake = on.find(a => here.get(a.id)?.asleep === false);
+    // One with a part of its own knows what the words are about, and nobody else does. The rest is for the first agent, or for whoever took its place.
+    const meant = d.agent ? store.agent(d.agent) : null, all = store.agentsOn(d.topic).reverse(), firsts = all.filter(a => !a.subject), on = meant?.subject ? [meant] : firsts.length ? firsts : all;
+    const awake = on.find(a => here.get(a.id)?.asleep === false);
     if (awake) return { seat: here.get(awake.id)! };
     // The one that knows what the words are about comes before another that sleeps.
-    const meant = d.agent ? store.agent(d.agent) : null, asleep = on.find(a => here.has(a.id));
+    const asleep = on.find(a => here.has(a.id));
     if (meant) return { gone: meant };
     if (asleep) return { seat: here.get(asleep.id)! };
     if (on[0]) return claims.opening(on[0].id) === "coming" ? { later: "its session is being picked up again", agent: on[0].id } : { gone: on[0] };
@@ -108,7 +113,14 @@ export class Post {
     return after;
   }
 
-  private never(d: Delivery, why: string): "over" { this.o.store.mark(d.id, "failed", why); return "over"; }
+  private never(d: Delivery, why: string): "over" {
+    const { store } = this.o;
+    store.db.change(() => {
+      store.mark(d.id, "failed", why);
+      if (d.sender) store.send({ topic: d.topic, agent: d.sender, auto: true, text: `Your words to another agent on this topic could not be delivered: ${why}. They began: “${d.text.slice(0, 200)}”` });
+    });
+    return "over";
+  }
   private later(d: Delivery, why: string): "held" | "over" {
     if (d.tries + 1 >= TRIES) return this.never(d, `${why}. It was tried for ten minutes`);
     // Another program may have sent it since this round began.

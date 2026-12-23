@@ -1,11 +1,16 @@
 // Draws what the server pushes. All text from agents goes in as text, never as markup.
-import { el, morph, time } from "./dom.js";
+import { address, el, morph, time } from "./dom.js";
 import { inline, prose } from "./markdown.js";
 import { sorting } from "./drag.js";
-import { bar, doing, drawSide, nameOf, plan, setOff, starred, taskLine } from "./side.js";
+import { choices, menu, things } from "./menu.js";
+import { bar, doing, drawSide, nameOf, plan, setOff, starred, steps, taskLine } from "./side.js";
 import { OWN, Stack } from "./stack.js";
+import { alarm } from "./alarm.js";
+import { folders } from "./folders.js";
+import { modelName, settings } from "./settings.js";
 import { aboutOf, gather, hue, views, WARM } from "./threads.js";
 import { clearing } from "./tidy.js";
+import { viewer } from "./viewer.js";
 
 const $ = id => document.getElementById(id);
 
@@ -20,7 +25,7 @@ let aside = localStorage.getItem("aside") === "1";
 /** What the server answers. Without a body it is only asked. */
 async function ask(path, body) {
   const r = await fetch(path, body && { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }), v = await r.json().catch(() => null);
-  if (!r.ok) throw Error(v?.error || "Fetch didn't take that.");
+  if (!r.ok) throw Object.assign(Error(v?.error || "Fetch didn't take that."), { now: v?.now, moves: v?.moves });
   return v;
 }
 async function post(path, body) {
@@ -41,6 +46,8 @@ function fail(text) { error = text; drawBusy(); }
 /** The version this page came with, and the run of Fetch it first heard from. */
 const BUILD = document.querySelector('meta[name="build"]').content;
 let run = "", renewing = false, dismissed = "";
+/** A refresh, the user's own or the one to a new version. A tab that the browser put away and loads again is none. */
+const refreshed = performance.getEntriesByType("navigation")[0]?.type === "reload" && !document.wasDiscarded;
 /** Refreshing is all it takes: when the new version is not running yet, Fetch restarts first and the page follows. */
 async function renew() {
   const u = view?.update;
@@ -59,7 +66,7 @@ function followUpdate(first) {
   if (first) {
     run = u.run;
     // The browser's own refresh, while a new version waits, asks for that version.
-    if (u.ready && !u.failed && !u.restarting && performance.getEntriesByType("navigation")[0]?.type === "reload") renew();
+    if (u.ready && !u.failed && !u.restarting && refreshed) renew();
   } else if (u.run !== run) {
     run = u.run;
     if (renewing) return location.reload();
@@ -108,18 +115,66 @@ const colour = id => (stack.card?.topic === id ? WARM : hue(view.topics.find(t =
 
 const keep = (key, normal) => { try { return JSON.parse(localStorage.getItem(key)) ?? normal; } catch { return normal; } };
 /** What the user folded (1) or unfolded (0) in the sidebar, where that is not how it comes, and whether agents are hidden. */
-const side = { folds: keep("folds", {}), hide: keep("hideAgents", false), moving: "", order: null };
+const side = { folds: keep("folds", {}), hide: keep("hideAgents", false), moving: "", order: null, fresh: "", naming: "" };
+let drawing = false;
 /** What is known, with the projects in the order the user is just giving them. */
 const asPut = () => (side.order ? { ...view, order: side.order } : view);
 const needs = t => view.queue.some(q => q.topic === t.id) || view.holds.some(h => h.topic === t.id);
 const agentsOn = id => view.agents.filter(a => a.topic === id);
 function drawTopics() {
+  // A row that changes its place takes the keyboard from the field in it. That is no end of the writing: it is given back.
+  const f = document.activeElement?.matches(".rename") && document.activeElement, at = f && [f.selectionStart, f.selectionEnd, f.selectionDirection];
+  drawing = true;
   morph($("topics"), drawSide(asPut(), { ...side, open }, colour));
+  drawing = false;
+  if (f?.isConnected && document.activeElement !== f) { f.focus({ preventScroll: true }); f.setSelectionRange(...at); }
+  if (side.naming && !document.querySelector("#topics .rename")) side.naming = "";
   $("agents").hidden = !view.agents.length;
   $("agents").textContent = side.hide ? "Show agents" : "Hide agents";
 }
 $("agents").addEventListener("click", () => { side.hide = !side.hide; localStorage.setItem("hideAgents", side.hide); drawTopics(); dim(); });
+/** What a key of the sidebar stands for: a topic's id, or a project's as "project:ID". */
+const thing = key => (key.startsWith("project:") ? view.projects.find(p => p.id === key.slice(8)) : view.topics.find(t => t.id === key));
+/** Changes a name right where it stands. */
+function rename(key) {
+  side.naming = key;
+  if (roomy.matches === false && getComputedStyle($("side")).visibility === "hidden") $("menu").click();
+  drawTopics();
+  const field = document.querySelector("#topics .rename");
+  if (!field) { side.naming = ""; return; }
+  field.scrollIntoView({ block: "nearest" });
+  field.focus();
+  field.select();
+}
+/** Shown at once; what the server says next is what counts. */
+async function named(keep) {
+  const key = side.naming, x = thing(key), what = key.startsWith("project:") ? "name" : "title", to = document.querySelector("#topics .rename")?.value.replace(/\s+/g, " ").trim(), was = x?.[what];
+  if (!key) return;
+  side.naming = "";
+  if (!keep || !x || !to || to === was) return draw();
+  x[what] = to;
+  draw();
+  if (!(await post("/rename", { id: x.id, name: to })) && x[what] === to) { x[what] = was; draw(); }
+}
+// Going to another window is no end of it either: there it stays the page's active element.
+$("side").addEventListener("focusout", e => { if (e.target.matches(".rename") && !drawing && document.activeElement !== e.target) named(true); });
+$("side").addEventListener("keydown", e => {
+  const field = e.target.matches(".rename"), key = field ? side.naming : e.key === "F2" && keyOfRow(e.target);
+  if (!field) { if (key) { e.preventDefault(); rename(key); } return; }
+  // What the page does with a key is not meant while a name is written.
+  e.stopPropagation();
+  if (e.isComposing || (e.key !== "Enter" && e.key !== "Escape")) return;
+  e.preventDefault();
+  named(e.key === "Enter");
+  document.querySelector(`#topics :is(.name, [data-do=fold])[data-id="${CSS.escape(key)}"]`)?.focus({ preventScroll: true });
+});
+/** The topic or project whose row this is in, "" for the main chat and for topics without a project. */
+function keyOfRow(node) {
+  const key = node.closest(".topic")?.dataset.topic ?? node.closest(".head")?.dataset.key ?? node.closest(".quiets [data-id]")?.dataset.id ?? "";
+  return thing(key) ? key : "";
+}
 $("side").addEventListener("click", e => {
+  if (e.target.matches(".rename")) return;
   const b = e.target.closest("[data-do]"), { do: what, id } = b?.dataset ?? {};
   if (what === "open") show(id);
   if (what === "go") go(id);
@@ -157,8 +212,37 @@ sorting($("topics"), {
   },
 });
 $("tidy").addEventListener("click", clearing($("clear"), { ask, projects: () => standing(), show: () => $("input").focus() }));
+/** What Fetch calls the connection its news comes over. */
+let stream = "";
+const calling = alarm({ view: () => view, chat: () => open, titleOf, visit, tell(on) { if (stream) ask("/alerts", { stream, on }).catch(() => {}); } });
+const openSettings = settings($("settings"), { ask, calling });
+$("prefs").addEventListener("click", openSettings);
+const openFolders = folders($("folders"), { ask });
 /** To the agent's own pane in Corgi. */
 const go = agent => post("/go", { agent });
+/** Restarts an agent: when it is done, `now`, or `never` after all. How it goes shows at the agent; that it is done, for a moment. */
+async function anew(agent, how) {
+  let r = null;
+  try { r = await ask("/anew", { agent, how }); fail(""); } catch (e) { return fail(e instanceof TypeError ? GONE : e.message); }
+  if (how === "never" || r.waits) return;
+  side.fresh = agent;
+  drawTopics();
+  setTimeout(() => { if (side.fresh === agent) { side.fresh = ""; drawTopics(); } }, 5000);
+}
+for (const box of [$("side"), $("head")]) box.addEventListener("contextmenu", e => {
+  // With Shift the browser's own menu comes, and in a field, for pasting.
+  if (e.shiftKey || e.target.matches(".rename")) return;
+  const row = e.target.closest("[data-agent], .fold:has(button)"), a = row && view.agents.find(a => a.id === row.dataset.agent);
+  // Several behind one line: they have to be seen first.
+  if (row && !row.dataset.agent) { e.preventDefault(); return row.querySelector("[aria-expanded=false]")?.click(); }
+  const key = a ? "" : e.target.id === "title" ? open : keyOfRow(e.target);
+  if (!a && !key) return;
+  e.preventDefault();
+  // From the keyboard it opens under the row.
+  const x = a || thing(key), r = (row || e.target).getBoundingClientRect(), keys = e.button !== 2 && !e.pointerType, at = keys ? [r.left + 24, r.bottom] : [e.clientX, e.clientY];
+  if (a) menu(...at, nameOf(a, titleOf(a.topic)), choices(a), c => (c.how ? anew(a.id, c.how) : go(a.id)));
+  else menu(...at, x.title ?? x.name, things(x, key.startsWith("project:")), c => (c.does === "star" ? star(x.id) : c.does === "folders" ? openFolders(x) : rename(key)));
+});
 
 // ---- the conversation ----
 
@@ -179,8 +263,11 @@ function timeline() {
   // A line from before the floor came because it changed. It shows once what is around it is loaded.
   const lines = [...loaded.lines.values()].filter(l => l.at >= loaded.floor), said = open && detail?.said, now = view.doing[open]?.words;
   // On the card or in a report already, when it is what they say.
-  if (said && said.at >= loaded.floor && stack.card?.message !== said.text && !lines.some(l => l.who === "agent" && l.text.trim() === said.text.trim())) lines.push({ id: "said", at: said.at, who: "agent", kind: "last", text: said.text, by: said.by, name: said.name, provider: said.provider, links: said.links });
+  if (said && said.at >= loaded.floor && stack.card?.message !== said.text && !lines.some(l => l.who === "agent" && l.text.trim() === said.text.trim())) lines.push({ id: "said", at: said.at, who: "agent", kind: "last", text: said.text, by: said.by, name: said.name, provider: said.provider, links: said.links, plays: said.plays });
   lines.sort((a, b) => a.at - b.at);
+  // A film that is named again and again plays where it was named last. Before that its name is a link.
+  const played = new Set();
+  for (let i = lines.length - 1; i >= 0; i--) if (lines[i].plays) lines[i] = { ...lines[i], plays: lines[i].plays.filter(f => !played.has(f.id) && played.add(f.id)) };
   if (now) lines.push({ id: "doing", at: Date.now(), in: open, who: "fetch", text: now, about: [], to: lines.findLast(l => l.who === "you" && l.in === open)?.id });
   return lines;
 }
@@ -217,14 +304,15 @@ function entry(e) {
     const live = view.agents.some(a => a.id === e.by);
     return el("div", { class: `agent ${e.kind}`, style: `--t:${hue(view.topics.find(t => t.id === (e.topic || open))?.colour ?? 0)}` },
       el("p", { class: "by" }, el("b", {}, nameOf(e, titleOf(e.topic || open))), ` ${BY[e.kind]}`, live && el("button", { class: "quiet", title: "Go to it in Corgi", onclick: () => go(e.by) }, "Go to it")),
-      prose(e.text, "", e.links), pictures(e.pictures), attached(e.files, e.id),
+      prose(e.text, "", e.links), pictures(e.pictures), attached([...(e.files ?? []), ...(e.plays ?? [])], e.id),
     e.offer && el("p", { class: "offer" }, `Offers to go on with “${e.offer.title}”. `, e.taken ? "Started." : el("button", { class: "quiet", onclick: () => say(`Start “${e.offer.title}”.`) }, "Start it")));
   }
   if (e.who === "settled") return el("p", { class: "settled" }, open ? e.question : titleOf(e.topic) || "Settled", el("strong", {}, e.answer), e.pictures && ` with ${e.pictures.length === 1 ? "a picture" : `${e.pictures.length} pictures`}`);
   const line = [e.state === "asking" ? "Waits for your yes" : e.line, e.state === "declined" && ` · ${e.why}`, e.state !== "asking" && e.state !== "declined" && e.why && el("span", { class: "why" }, ` · ${e.why}`), e.state === "declined" && el("span", { class: "why" }, " · you said no"), e.state === "stopped" && el("span", { class: "why" }, " · stopped again")];
   return el("div", { class: `act ${e.state}` }, el("span", { class: "mark", "aria-label": e.state }, MARK[e.state]),
     e.detail ? el("details", {}, el("summary", {}, line), prose(e.detail, "detail")) : el("p", { class: "line" }, line),
-    e.stop && e.state === "done" ? el("button", { class: "quiet", onclick: () => post("/stop", { id: e.id }) }, "Stop") : el("span"));
+    e.stop && e.state === "done" ? el("button", { class: "quiet", onclick: () => post("/stop", { id: e.id }) }, "Stop")
+      : e.back ? el("button", { class: "quiet", title: "Stops that agent and gives its part to the first one", onclick: () => post("/stop", { id: e.id }) }, "Undo") : el("span"));
 }
 const say = text => { stick = true; return post("/say", { text, topic: open, pictures: [] }); };
 
@@ -416,7 +504,7 @@ const page = {
   },
 };
 
-const tag = (id, says) => el("button", { class: "tag", style: `--t:${colour(id)}`, "data-hot": id, "data-peg": id, title: "Open its chat", onclick: () => show(id) }, el("i"), titleOf(id), says && el("small", {}, says));
+const tag = (id, says, hangs = true) => el("button", { class: "tag", style: `--t:${colour(id)}`, "data-hot": id, "data-peg": hangs && id, title: "Open its chat", onclick: () => show(id) }, el("i"), titleOf(id), says && el("small", {}, says));
 /** What was done, in the colour of its topic. */
 function deed(e) {
   const n = entry(e), id = aboutOf(e);
@@ -430,8 +518,10 @@ function deed(e) {
 function piece(m) {
   const { e } = m, tags = (ids, says) => ids.length > 0 && el("p", { class: "tags" }, ids.map(id => tag(id, says)));
   if (m.who === "you") return el("div", { class: "msg mine right" }, entry(e));
+  // A brief is about many topics at once. A string from each would only be a tangle.
+  if (e.brief) return el("div", { class: "msg says" }, entry(e), m.topics.length > 0 && el("details", { class: "covers" }, el("summary", {}, m.topics.length === 1 ? "1 topic" : `${m.topics.length} topics`), el("p", { class: "tags" }, m.topics.map(id => tag(id, "", false)))));
   if (m.who === "fetch") return el("div", { class: "msg says" }, entry(e), m.acts.map(deed), tags(m.topics.filter(id => !m.acts.some(a => aboutOf(a) === id))));
-  if (m.who === "report") return el("div", { class: "msg report" }, tags(m.topics), el("p", { class: "gist" }, e.text), pictures(e.pictures), attached(e.files, `main ${e.id}`));
+  if (m.who === "report") return el("div", { class: "msg report" }, tags(m.topics), el("p", { class: "gist" }, e.text), pictures(e.pictures), attached([...(e.files ?? []), ...(e.plays ?? [])], `main ${e.id}`));
   if (m.who !== "settled") return el("div", { class: "msg" }, deed(e));
   return el("div", { class: "msg answered right" }, tags(m.topics, e.how === "closed" ? "you closed" : e.how === "withdrawn" ? "taken back" : "you decided"), el("p", { class: "q" }, e.question), el("p", { class: "a" }, e.answer), pictures(e.pictures));
 }
@@ -439,17 +529,17 @@ function piece(m) {
 function pictures(all) {
   const list = all?.filter(p => !p.gone), gone = all?.filter(p => p.gone);
   if (gone?.length) return [pictures(list), el("p", { class: "files" }, gone.map(link))];
-  return list?.length ? el("div", { class: "pictures" }, list.map((p, i) => el("button", { type: "button", onclick: () => look(list, i), "aria-label": `Open ${p.name}` }, el("img", { src: `/picture/${p.id}`, alt: p.name }), el("span", {}, p.name.replace(/\.[a-z]+$/i, "").replace(/[-_]+/g, " "))))) : null;
+  return list?.length ? el("div", { class: "pictures" }, list.map((p, i) => el("button", { type: "button", onclick: () => look(list, i), "aria-label": `Open ${p.name}` }, el("img", { src: address("picture", p), alt: p.name }), el("span", {}, p.name.replace(/\.[a-z]+$/i, "").replace(/[-_]+/g, " "))))) : null;
 }
 
 const weight = n => (n < 1e3 ? `${n} B` : n < 1e6 ? `${Math.round(n / 1e3)} kB` : n < 1e9 ? `${(n / 1e6).toFixed(n < 1e7 ? 1 : 0)} MB` : `${(n / 1e9).toFixed(1)} GB`);
-const link = f => (f.gone ? el("span", { class: "gone" }, f.name, el("small", {}, "no longer there")) : el("a", { href: `/file/${f.id}`, target: "_blank" }, f.name, el("small", {}, weight(f.size))));
+const link = f => (f.gone ? el("span", { class: "gone" }, f.name, el("small", {}, "no longer there")) : el("a", { href: address("file", f), target: "_blank" }, f.name, el("small", {}, weight(f.size))));
 /** Players by the place they are in. One that is drawn again is the same one, so it plays on. */
 const players = new Map();
 function player(f, where) {
   const key = `${where} ${f.id} ${f.size}`, had = players.get(key);
   if (had) return had;
-  const p = el(f.kind, { controls: true, preload: "metadata", playsInline: true, src: `/file/${f.id}`, "aria-label": f.name });
+  const p = el(f.kind, { controls: true, preload: "metadata", playsInline: true, src: address("file", f), "aria-label": f.name });
   const box = el("div", { class: f.kind }, p, el("span", {}, f.name));
   // Not every film is one this browser can play. Then it is a file like any other.
   p.addEventListener("error", () => box.replaceChildren(el("p", {}, "This browser can't play it: ", link(f))));
@@ -459,7 +549,7 @@ function player(f, where) {
 }
 /** The files that came with a message: played or shown when the browser can, else a link. */
 function attached(list, where) {
-  const of = kind => (list ?? []).filter(f => f.kind === kind && !f.gone), films = [...of("video").map(f => player(f, where)), ...of("picture").map(f => el("a", { href: `/file/${f.id}`, target: "_blank" }, el("img", { src: `/file/${f.id}`, alt: f.name }), el("span", {}, f.name)))];
+  const of = kind => (list ?? []).filter(f => f.kind === kind && !f.gone), films = [...of("video").map(f => player(f, where)), ...of("picture").map(f => el("a", { href: address("file", f), target: "_blank" }, el("img", { src: address("file", f), alt: f.name }), el("span", {}, f.name)))];
   const rest = (list ?? []).filter(f => f.gone || f.kind === "page" || f.kind === "other");
   return [films.length > 0 && el("div", { class: "pictures films" }, films), of("audio").map(f => player(f, where)), rest.length > 0 && el("p", { class: "files" }, rest.map(link))].flat();
 }
@@ -511,7 +601,7 @@ function drawTable() {
       d.ships && el("p", { class: "blocks" }, `Its agent went ahead with ${d.pick ? keyOf(d, d.options.find(o => o.label === d.pick.label) ?? d.options[0]) : "its own choice"}. Answer only if you want something else.`),
       d.message && prose(d.message, "message", d.links),
       pictures(d.pictures),
-      attached(d.files, `card ${d.id}`),
+      attached([...(d.files ?? []), ...(d.plays ?? [])], `card ${d.id}`),
       said(d.said),
     ], [
       d.options.length ? el("div", { class: "options" }, d.options.map(o => el("button", { class: "option", "aria-pressed": String(chosen === o.label), onclick: () => choose(o.label) },
@@ -575,10 +665,23 @@ async function show(id) {
   stick = true;
   draw();
   toEnd();
-  document.querySelector("#topics [aria-current=true]")?.scrollIntoView({ block: "nearest" });
+  document.querySelector("#topics .row.open")?.scrollIntoView({ block: "nearest" });
   $("input").focus();
+  calling.look();
 }
-let loadedFor = "";
+/** Where a notification leads: to a chat, and there to a card or to a line. */
+async function visit({ chat, id }) {
+  for (const d of document.querySelectorAll("dialog[open]")) d.close();
+  await show(view.topics.some(t => t.id === chat) ? chat : "");
+  if (stack.to(id)) { draw(); return $("input").focus(); }
+  await coming;
+  const m = pieces.find(m => m.id === id), box = $("scroll").getBoundingClientRect(), r = m?.node.getBoundingClientRect();
+  if (!m || (r.top >= box.top && r.bottom <= box.bottom)) return;
+  stick = false;
+  hold({ id, at: m.at, y: box.height * .15 });
+  paint(true);
+}
+let loadedFor = "", coming = null;
 /** Changes when there may be more to fetch about a topic: its agent's last words come when it stops. */
 const state = id => JSON.stringify([agentsOn(id).map(a => [a.id, a.state]), view.queue.filter(q => q.topic === id).map(q => q.id)]);
 async function loadTopic() {
@@ -606,26 +709,17 @@ function drawTopic() {
   morph($("topic"), [...line("Goal", inline(t.goal)), ...line("Now", inline(t.now)), ...line("Next", inline(t.next)),
     ...line("Tasks", tasks.map(x => {
       const l = taskLine(x, view.standing[x.id]);
-      return el("div", { class: `task ${l.look}`, style: `--t:${colour(t.id)}`, "data-key": x.id }, el("em", {}, x.title), bar(l.bar), el("span", { class: "says" }, l.much && el("strong", {}, l.much), " ", l.says), x.steps.length > 0 && el("ol", {}, x.steps.map(s => el("li", { class: s.done ? "on" : "" }, s.text))));
+      return el("div", { class: `task ${l.look}`, style: `--t:${colour(t.id)}`, "data-key": x.id }, el("em", {}, x.title), bar(l.bar), el("span", { class: "says" }, l.much && el("strong", {}, l.much), " ", l.says), x.steps.length > 0 && steps(x, l));
     })),
-    ...line("Agents", on.length ? on.map(a => el("div", { class: `on ${a.state}`, "data-key": a.id }, el("button", { "data-go": a.id, title: "Go to it in Corgi" }, el("i"), el("b", {}, nameOf(a, t.title)), " ", doing(a)), setOff(a) && el("small", {}, setOff(a)))) : "None is on it now. Say something here and one picks it up.")]);
+    ...line("Agents", on.length ? on.map(a => el("div", { class: `on ${a.state}`, "data-key": a.id, "data-agent": a.id }, el("button", { "data-go": a.id, title: "Click to go to it in Corgi, right-click for more" }, el("i"), el("b", {}, nameOf(a, t.title)), " ", doing(a)), setOff(a) && el("small", {}, setOff(a)))) : "None is on it now. Say something here and one picks it up.")]);
 }
 
 // ---- pictures at full size ----
 
-let album = [], at = 0;
-function look(list, i) { album = list; at = i; turn(0); if (!$("viewer").open) $("viewer").showModal(); }
-function turn(by) {
-  at = (at + by + album.length) % album.length;
-  $("shown").src = `/picture/${album[at].id}`;
-  $("shown").alt = album[at].name;
-  $("caption").textContent = `${album[at].name}${album.length > 1 ? `, ${at + 1} of ${album.length}. ← and → for the others` : ""}`;
-}
-$("viewer").addEventListener("click", () => $("viewer").close());
+const large = viewer($("viewer")), look = large.look;
 
 // ---- the input ----
 
-const NAME = m => m.replace(/^claude-/, "").replace(/-(\d+)-(\d+).*$/, " $1.$2").replace(/^./, c => c.toUpperCase());
 /** What a line that starts with a slash asks of Fetch itself: its name and the rest. A path is not one. */
 function command(text) {
   const m = /^\/([a-z]*)(?:\s+([^]*))?$/i.exec(text);
@@ -639,15 +733,16 @@ function drawInput() {
   $("to").hidden = !routed;
   if (routed) $("to").replaceChildren(el("span", {}, "To the agent on ", el("b", {}, titleOf(d.topic)), o && `, with answer ${keyOf(d, o)}`), el("button", { type: "button", onclick: () => choose(chosen) }, "Write to Fetch instead"));
   input.placeholder = d?.closed ? "" : o ? "Add a comment, or just press Enter" : own ? "Write your answer" : d?.held ? "Yes, no, or what to change" : open ? `About ${titleOf(open)}` : d ? "Answer, or say anything else" : "What do you need?";
-  $("send").textContent = cmd ? (cmd.name === "restart" ? "Restart" : "Set") : d?.closed ? "Send" : o ? `Answer ${keyOf(d, o)}` : own ? "Answer" : "Send";
-  $("send").disabled = cmd ? !(cmd.name === "restart" || (cmd.name === "model" && cmd.args)) : d?.closed || (!ready() && !o);
+  $("send").textContent = cmd ? (cmd.name === "restart" ? "Restart" : cmd.name === "settings" ? "Open" : "Set") : d?.closed ? "Send" : o ? `Answer ${keyOf(d, o)}` : own ? "Answer" : "Send";
+  $("send").disabled = cmd ? !(cmd.name === "restart" || cmd.name === "settings" || (cmd.name === "model" && cmd.args)) : d?.closed || (!ready() && !o);
   drawCommand(cmd);
   drawAttached();
   input.style.height = "auto";
   input.style.height = input.scrollHeight + "px";
   const off = !view ? 0 : open ? view.queue.filter(q => stack.hushed.has(q.id)).length : putOff();
   if (view && !d && off && !cmd) return hintBack(off);
-  $("hint").textContent = cmd ? (cmd.name && "restart".startsWith(cmd.name) ? "/restart closes Fetch and starts it again. Your agents keep running." : "model".startsWith(cmd.name) ? `For example /model sonnet high. It counts from your next message.${cmd.name ? "" : " There is also /restart."}` : `Fetch has no /${cmd.name}. It has /model and /restart. Start with a space to say it as it is.`)
+  $("hint").textContent = cmd ? (cmd.name && "restart".startsWith(cmd.name) ? "/restart closes Fetch and starts it again. Your agents keep running." : cmd.name && "settings".startsWith(cmd.name) ? "/settings opens the settings: alerts, models, agents and folders."
+    : "model".startsWith(cmd.name) ? `For example /model sonnet high. It counts from your next message.${cmd.name ? "" : " There are also /settings and /restart."}` : `Fetch has no /${cmd.name}. It has /model, /settings and /restart. Start with a space to say it as it is.`)
     : routed ? "Goes straight to that agent, as you write it. Esc goes back to Fetch."
     : d?.closed ? "Let the closed question go first; then these words go to Fetch."
     : d && !d.held && !input.value ? `What you type goes to Fetch. ${d.options.length ? `Keys 1–${d.options.length} or Enter answer` : "Enter answers"} the agent.${stack.place.of > 1 ? " Alt+← → turns the cards." : ""}` : "";
@@ -659,7 +754,7 @@ function drawCommand(cmd) {
   const now = view.assistant, set = args => () => setModel(args);
   const row = (name, list, is, label, args) => el("div", { class: "pickrow" }, el("span", {}, name), list.map(x => el("button", { type: "button", "aria-pressed": String(is(x)), onclick: set(args(x)) }, label(x))));
   $("command").replaceChildren(el("p", {}, "What Fetch itself thinks with. Your agents keep their own."),
-    row("Model", view.models, m => m === now.model, NAME, m => m), row("Effort", view.efforts, e => e === now.effort, e => e, e => e));
+    row("Model", view.models, m => m === now.model, modelName, m => m), row("Effort", view.efforts, e => e === now.effort, e => e, e => e));
 }
 async function setModel(args) {
   if (!(await post("/model", { args }))) return;
@@ -730,6 +825,7 @@ async function send() {
   const d = view && stack.card, { chosen, text, pics } = stack.box, cmd = command(text);
   if (cmd) {
     if (cmd.name === "model" && cmd.args) await setModel(cmd.args);
+    if (cmd.name === "settings") { stack.typed(""); drawInput(); openSettings(); }
     if (cmd.name === "restart") { stack.typed(""); drawInput(); await restart(); }
     return;
   }
@@ -754,12 +850,8 @@ roomy.addEventListener("change", () => view && drawTable());
 $("menu").addEventListener("click", () => $("menu").setAttribute("aria-expanded", String($("side").classList.toggle("open"))));
 document.addEventListener("keydown", e => {
   if (e.isComposing) return;
-  if (document.fullscreenElement || $("clear").open) return; // A film's own keys, and the panel's.
-  if ($("viewer").open) {
-    if (e.key === "ArrowRight") turn(1);
-    else if (e.key === "ArrowLeft") turn(-1);
-    return;
-  }
+  if (document.fullscreenElement || document.querySelector("dialog.big[open]")) return; // A film's own keys, and the panel's.
+  if ($("viewer").open) return large.key(e);
   const input = $("input"), inInput = document.activeElement === input;
   if (e.key === "Enter" && inInput && !e.shiftKey) { e.preventDefault(); return send(); }
   if (e.key === "Escape") {
@@ -787,18 +879,20 @@ function draw() {
   if (!open) take(view.main);
   else if (loaded) for (const { topics, ...e } of view.recent) if (topics.includes(open)) e.gone ? loaded.lines.delete(e.id) : loaded.lines.set(e.id, e);
   $("mode").textContent = view.mode === "demo" ? "demo, nothing here is real" : "";
-  $("model").textContent = `${NAME(view.assistant.model)}, ${view.assistant.effort}`;
+  $("model").textContent = `${modelName(view.assistant.model)}, ${view.assistant.effort}`;
   const n = view.queue.length + view.holds.length;
   document.title = `${n ? `(${n}) ` : ""}${open ? `${titleOf(open)} · ` : ""}Fetch`;
   day = gather(dayLines, known);
   drawViews(); drawTopics(); drawTopic(); drawTable(); drawTalk(); drawInput(); drawBusy(); drawUpdate();
   loadDay();
-  if (open && loadedFor !== state(open)) loadTopic();
+  if (open && loadedFor !== state(open)) coming = loadTopic();
 }
 const events = new EventSource("/events");
 events.onmessage = e => {
-  const first = !view, { own, kept, live, doing: now } = JSON.parse(e.data);
+  const before = view, first = !view, { own, kept, live, doing: now, stream: mine } = JSON.parse(e.data);
   view = { ...view, ...own, ...kept, ...live, ...(now && { doing: now }) };
+  if (mine) { stream = mine; calling.connected(); }
+  if (kept) calling.heard(before, view);
   if (error === GONE) { error = ""; loaded = null; loadedFor = ""; } // Lines may have been missed meanwhile.
   if (!first && !own && !kept) {
     // Often only a line of an agent, or a few more words of a reply.
@@ -809,7 +903,8 @@ events.onmessage = e => {
   followUpdate(first);
   first ? pickUp() : hear();
   draw();
-  if (first && !renewing) sit();
+  // After a refresh the user is where they were, and needs no brief for it.
+  if (first && !renewing && !refreshed) sit();
 };
 events.onerror = () => fail(GONE);
 const sit = () => { if (!document.hidden) post("/sit", {}); };

@@ -68,7 +68,17 @@ export class FakeAgents implements Agents {
   private async done(what: string) { this.did.push(what); await this.hold; return this.fails ? { ok: false as const, why: this.fails } : { ok: true as const, note: "" }; }
   start() { return this.done("start"); }
   stop(id: Id) { return this.done(`stop ${id}`); }
+  async restart(id: Id, now: boolean) {
+    if (!this.live.some(l => l.id === id)) return { ok: false as const, why: "its session has ended" };
+    const waits = !now && this.live.find(l => l.id === id)?.state !== "idle" ? "its agent is working" : "";
+    if (waits) return { ok: true as const, waits };
+    const r = await this.done(`restart ${id}`);
+    return r.ok ? { ok: true as const, waits } : r;
+  }
   go(id: Id) { return this.done(`go ${id}`); }
+  copies() { return false; }
+  async changed() { return []; }
+  async stands() { return { ok: true as const, how: "free" as const }; }
   async tabs() { return { ok: true as const, shells: [], agents: this.live.map(l => ({ id: l.id, topic: l.topic, why: "" })) }; }
   async shut(what: { agents: Id[]; shells: number[] }) { this.did.push(`shut ${[...what.agents, ...what.shells].join(" ")}`); this.live = this.live.filter(l => !what.agents.includes(l.id)); return { gone: what.agents.length + what.shells.length, stay: [] }; }
   async lastWords(): ReturnType<Agents["lastWords"]> { return null; }
@@ -126,13 +136,13 @@ export function rig(o: { dir?: string; file?: boolean; turns?: Turn[]; page?: Pa
 }
 
 type Pushed = Partial<Record<"own" | "kept" | "live" | "doing", any>>;
-function client({ server, url }: ReturnType<typeof serve>, atEnd: (f: () => void) => void) {
+function client({ server, url, calls }: ReturnType<typeof serve>, atEnd: (f: () => void) => void) {
   const at = `http://127.0.0.1:${server.port}`, Cookie = `fetch_${server.port}=the-key`, signal = () => AbortSignal.timeout(LIMIT);
   /** Headers of the page itself, changed; an empty one is left out. */
   const headers = (h: Record<string, string>) => Object.fromEntries(Object.entries({ Cookie, ...h }).filter(([, v]) => v));
   const get = (path: string, h: Record<string, string> = {}) => globalThis.fetch(at + path, { headers: headers(h), redirect: "manual", signal: signal() });
   return {
-    at, url, server, Cookie, get,
+    at, url, server, Cookie, get, calls,
     json: async (path: string): Promise<any> => { const r = await get(path); if (r.status !== 200) throw Error(`${path}: ${r.status}`); return r.json(); },
     post: (path: string, body: unknown = {}, h: Record<string, string> = {}) => globalThis.fetch(at + path, { method: "POST", signal: signal(), body: typeof body === "string" ? body : JSON.stringify(body), headers: headers({ Origin: at, "Content-Type": "application/json", ...h }) }),
     paste: (bytes: Uint8Array<ArrayBuffer>, h: Record<string, string> = {}) => globalThis.fetch(`${at}/paste`, { method: "POST", signal: signal(), body: bytes, headers: headers({ Origin: at, "Content-Type": "image/png", ...h }) }),

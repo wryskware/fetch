@@ -5,14 +5,15 @@ import type { Store, TaskPatch } from "../store/store";
 import type { Task } from "../store/types";
 import type { Outside, Source } from "./types";
 
-type Options = { run?: () => Promise<string>; everyMs?: number; slowMs?: number; now?: () => number };
+type Options = { /** `all`: with everything that ended, for a job that is not among the last ones. */ run?: (all: boolean) => Promise<string>; everyMs?: number; slowMs?: number; now?: () => number };
 type Row = Record<string, unknown>;
 const row = (v: unknown): v is Row => !!v && typeof v === "object" && !Array.isArray(v);
 const line = (v: unknown) => typeof v === "string" ? v.replace(/\s+/g, " ").trim() : "";
 const number = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0;
 
-async function status(signal: AbortSignal) {
-  const p = Bun.spawn(["lab", "status", "--json"], { signal, timeout: 10_000, killSignal: "SIGKILL", stdout: "pipe", stderr: "ignore" });
+/** Without a limit only the 200 newest are looked at, and one that runs for days is not among them. */
+async function status(signal: AbortSignal, all: boolean) {
+  const p = Bun.spawn(["lab", "status", "--json", "--limit", "5000", ...(all ? ["--all"] : ["--recent", "100"])], { signal, timeout: 10_000, killSignal: "SIGKILL", stdout: "pipe", stderr: "ignore" });
   const [code, text] = await Promise.all([p.exited, new Response(p.stdout).text()]);
   if (code !== 0) throw Error();
   return text;
@@ -25,10 +26,16 @@ function specOf(job: Row): Row {
   } catch { return {}; }
 }
 
-/** Only ties at the deepest folder matter. Two agents there may be on the same topic. */
-function owner(store: Store, live: readonly Live[], submitted: string, cwd: unknown) {
-  const known = typeof submitted === "string" && store.agent(submitted);
-  if (known) return { topic: known.topic, agent: known.id, project: "" };
+/** Whose shell submitted it, as labd noted it. A Codex run inside a Claude session names both: it is that run's job, which counts for the topic of the session. */
+function submitter(store: Store, spec: Row) {
+  const by = row(spec._by) ? spec._by : {}, codex = line(by.codex), claude = line(by.claude);
+  const own = store.agent(codex ? `codex:${codex}` : `claude:${claude}`);
+  return { own, topic: (own ?? store.agent(`claude:${claude}`))?.topic ?? "" };
+}
+
+/** Without a note, only ties at the deepest folder matter. Two agents there may be on the same topic. */
+function owner(store: Store, live: readonly Live[], by: ReturnType<typeof submitter>, cwd: unknown) {
+  if (by.topic) return { topic: by.topic, agent: by.own?.id ?? "", project: "" };
   const path = typeof cwd === "string" && isAbsolute(cwd) ? resolve(cwd) : "";
   function depth(folder: string) {
     if (!path || !isAbsolute(folder)) return 0;
@@ -71,7 +78,7 @@ function progress(job: Row, spec: Row, old: Task | null, how: Task["how"], now: 
   const spent = times.length ? Math.max(...times) * 1000 : number(job.started) ? Math.max(0, now - job.started * 1000) : undefined;
   if (!old && (spec.quick || title.startsWith("slot-")) && (!running || (spent ?? 0) < 120_000)) return;
   const time = running && spent !== undefined && number(spec.est_h) && spec.est_h > 0
-    ? { spent: Math.round(spent), expected: Math.round(spec.est_h * 3_600_000) } : null;
+    ? { spent: Math.round(spent), expected: Math.round(spec.est_h * 3_600_000), at: now } : null;
   const count = parts.length > 1 ? { done: parts.filter(t => ended(t.state)).length, total: parts.length, unit: "parts" } : null;
   const hosts = new Set(parts.filter(t => !t.state || t.state === "running").map(t => line(t.host)).filter(Boolean));
   const where = hosts.size ? "on " + [...hosts].sort().join(", ") : "running";
@@ -79,9 +86,10 @@ function progress(job: Row, spec: Row, old: Task | null, how: Task["how"], now: 
   // Said after "waits for".
   const why = (line(job.reason) || line(parts.find(t => waiting(t.state) && t.reason)?.reason) || "a free machine").replace(/^waiting(?: for|:)\s*/i, "");
   if (parts.some(t => t.test_failed)) words.push("a test failed");
-  if (running && (parts.some(t => number(t.overrun_level) && t.overrun_level >= 1)
-    || (time && time.spent >= Math.max(3 * time.expected, 1_800_000)))) words.push("far over its estimate");
-  if (running && parts.some(t => number(t.idle_s) && t.idle_s >= 900)) words.push("seems to hang");
+  const slow = running && (parts.some(t => number(t.overrun_level) && t.overrun_level >= 1)
+    || (time && time.spent >= Math.max(3 * time.expected, 1_800_000))), hangs = running && parts.some(t => number(t.idle_s) && t.idle_s >= 900);
+  if (slow) words.push("far over its estimate");
+  if (hangs) words.push("seems to hang");
   return { title, now: words.filter(Boolean).join(", "), time, count, waits: waits ? { on: "job" as const, why } : null };
 }
 
@@ -92,24 +100,48 @@ function changed(t: Task, p: TaskPatch) {
     || t.count?.done !== p.count?.done || t.count?.total !== p.count?.total;
 }
 
-function look({ store, live }: Outside, rows: unknown[], now: number, missed: Map<string, number>) {
-  const jobs = store.kept("labd:jobs", {} as Record<string, string>), agents = live();
+/** What the agent that submitted it may wait for. */
+function tell(o: Outside, job: Row, spec: Row, how: Task["how"], now: number) {
+  const { own } = submitter(o.store, spec), ref = String(job.id), name = line(job.name) || ref;
+  // A build slot is waited for by the script that asked for it, and a part of a job by the job.
+  if (!own || job.parent || name.startsWith("slot-")) return;
+  const parts = Array.isArray(job.tasks) ? job.tasks.filter(row) : [], said = `Your run "${name}" (${ref})`;
+  const trouble = {
+    slow: parts.some(t => number(t.overrun_level) && t.overrun_level >= 1) && "is far over the time it was expected to take",
+    hangs: parts.some(t => number(t.idle_s) && t.idle_s >= 900) && "seems to hang: it has done nothing for 15 minutes",
+    stuck: parts.some(t => waiting(t.state) && number(t.stuck_level) && t.stuck_level >= 1) && `has waited long to start: ${line(parts.find(t => waiting(t.state) && t.reason)?.reason) || "no reason given"}`,
+  };
+  for (const [k, so] of Object.entries(trouble)) {
+    const key = `labd ${ref} ${k}`;
+    if (how || !so) o.over(key);
+    else o.news({ key, agent: own.id, at: now, kind: "trouble", short: `the run ${name} ${so.split(":")[0]}`, words: `${said} ${so}.` });
+  }
+  const at = number(job.finished) ? job.finished * 1000 : now;
+  if (how !== "done" && how !== "failed") return;
+  const why = how === "failed" && (line(job.reason) || line(job.summary)), out = line(job.out) || line(spec.out);
+  o.news({ key: `labd ${ref}`, agent: own.id, at, kind: how, short: `the run ${name} ${how === "done" ? "has ended" : "failed"}`, words: `${said} ended: ${how}${why ? ` (${why.slice(0, 300)})` : ""}.${out ? ` Output: ${out}` : ""}` });
+}
+
+function look(o: Outside, rows: unknown[], now: number, missed: Map<string, number>) {
+  const { store, live } = o, agents = live();
   const absent = new Map(store.tasks({ since: Number.MAX_SAFE_INTEGER }).filter(t => t.source === "labd").map(t => [t.ref, t]));
   const next = new Map<string, number>();
   let going = false;
   for (const job of rows) {
     if (!row(job) || typeof job.id !== "string" || !job.id.trim()) continue;
-    const ref = job.id, how = ended(job.state);
+    const ref = job.id, how = ended(job.state), spec = specOf(job);
+    // One that ended long before is old news, unless it was still followed.
+    if (!how || absent.has(ref) || (number(job.finished) && now - job.finished * 1000 < 3_600_000)) tell(o, job, spec, how, now);
     if (how && !absent.has(ref)) continue;
     const old = absent.get(ref) ?? store.taskOf("labd", ref);
     absent.delete(ref);
     if (old?.ended) continue;
-    const spec = specOf(job), p = progress(job, spec, old, how, now);
+    const p = progress(job, spec, old, how, now);
     if (!p) {
       if (old) going = true;
       continue;
     }
-    const { topic, agent, project } = old?.topic ? old : owner(store, agents, jobs[ref], spec._cwd);
+    const { topic, agent, project } = old?.topic ? old : owner(store, agents, submitter(store, spec), spec._cwd);
     const patch = { ...p, topic, agent, project };
     if (!old || changed(old, patch)) {
       if (!store.setTask({ source: "labd", ref }, patch).ok) throw Error();
@@ -136,10 +168,12 @@ export const labd = ({ run, everyMs = 15_000, slowMs = 60_000, now = Date.now }:
     let timer: Timer, failed = false, going = false, missed = new Map<string, number>();
     async function poll() {
       try {
-        const text = await (run ? run() : status(signal));
+        const read = async (all: boolean) => { const rows = JSON.parse(await (run ? run(all) : status(signal, all))); if (!Array.isArray(rows)) throw Error(); return rows; };
+        let rows = await read(false);
+        // One that ended after many newer ones is only in the whole list.
+        const there = new Set(rows.map(j => row(j) && j.id));
+        if (!signal.aborted && store.tasks().some(t => t.source === "labd" && !there.has(t.ref))) rows = await read(true);
         if (signal.aborted) return;
-        const rows = JSON.parse(text);
-        if (!Array.isArray(rows)) throw Error();
         ({ missed, going } = store.db.change(() => look(o, rows, now(), missed)));
         failed = false;
       } catch (e) {

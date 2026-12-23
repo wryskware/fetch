@@ -17,13 +17,13 @@ What comes after, and why it isn't now. How Fetch works today is in [[design]].
 - **The terminal screen**, once the page's design has settled.
 - **Agents' threads in the page.** Showing a thread means drawing the transcripts of Claude and Codex, following them live, and a way to answer permission questions as the user's own hand, which words sent
   from here are not.
+- **Copies of agents other than Claude Code's.** A second agent can start as a copy of the first only where that one is Claude Code. Codex and others get a fresh one with a brief.
 - **A look of its own**, heavily stylized, as a choice beside today's.
 
 ## Later
 
-- Voice, a phone and notifications. The page only answers on this computer; a phone needs a safe way in first.
+- Voice, and a phone. The page only answers on this computer; a phone needs a safe way in first.
 - The name.
 - One assistant, or a lead for each project.
 - Work that starts from goals by itself.
-- Renaming a project, and choosing which folders belong to it.
 - Installing Fetch without a copy of this repository.

@@ -31,6 +31,8 @@ export interface CorgiAgentsOptions {
   env?: Env;
 }
 
+/** How long words that were sent may take to show as a turn. */
+const WORDS_TAKE = 5000;
 const no = (why: string) => ({ ok: false, why }) as const;
 
 export class CorgiAgents implements Agents {
@@ -69,15 +71,24 @@ export class CorgiAgents implements Agents {
 
   /** `note` is something the user has to know or do for it to begin. */
   async start(s: Start): Promise<Done<{ note: string }>> {
-    const runner = this.o.settings().agents.find(a => a.name === s.runner), what = `topic ${s.topic}`;
-    if (!runner) return no(`the settings have no agent called "${s.runner}"`);
+    const from = s.copy ? this.store.agent(s.copy) : null, runner = this.o.settings().agents.find(a => a.name === s.runner), what = `topic ${s.topic}`;
+    if (s.copy && !(from && this.opener.copies(from))) return no("that agent's session can't be copied");
+    if (!from && !runner) return no(`the settings have no agent called "${s.runner}"`);
     if (!this.store.topic(s.topic)) return no("that topic is gone");
-    const prompt = s.pictures?.length ? `${s.prompt}\n\nPictures from the user:\n${s.pictures.join("\n")}` : s.prompt;
-    // Words sent to the topic before its agent shows up wait for it.
-    this.claims.open(what, true);
-    const r = await this.opener.start({ db: resolve(this.store.db.path), topic: s.topic, provider: runner.agent, args: modelArgs(runner), prompt }, s.folder, s.workspace);
-    if (!r.ok) { this.claims.opened(what); return no(r.why); }
-    return { ok: true, note: runner.agent === "claude" && asksTrust(s.folder, this.env) ? "Claude Code first asks in its tab whether you trust this folder, and it starts once you say yes" : "" };
+    const prompt = s.pictures?.length ? `${s.prompt}\n\nPictures from the user:\n${s.pictures.join("\n")}` : s.prompt, provider = from?.provider ?? runner!.agent;
+    const { folder, args } = from ? await this.opener.copy(from) : { folder: s.folder, args: modelArgs(runner!) };
+    // Corgi shows the name on the tab, and Fetch beside the topic.
+    if (s.part && provider === "claude") args.push("--name", s.part.subject);
+    // Words sent to the topic before its first agent shows up wait for it.
+    if (!s.part) this.claims.open(what, true);
+    const r = await this.opener.start({ db: resolve(this.store.db.path), topic: s.topic, part: s.part, provider, args, prompt }, folder, s.workspace);
+    if (!r.ok) { if (!s.part) this.claims.opened(what); return no(r.why); }
+    return { ok: true, note: provider === "claude" && asksTrust(folder, this.env) ? "Claude Code first asks in its tab whether you trust this folder, and it starts once you say yes" : "" };
+  }
+  copies(agent: Id) { const a = this.store.agent(agent); return !!a && this.opener.copies(a); }
+  async changed(agent: Id): Promise<string[]> {
+    const a = this.store.agent(agent), path = a && this.transcripts.path(a.provider, a.session, a.transcript);
+    return path ? this.transcripts.changed(a.provider, path) : [];
   }
 
   /** The agent's place as it is this moment, not as it was seen last: a pane can have changed hands. */
@@ -97,6 +108,29 @@ export class CorgiAgents implements Agents {
     return { ok: true };
   }
 
+  async restart(agent: Id, now: boolean): Promise<Done<{ waits: string }>> {
+    const f = await this.find(agent);
+    if (!f.ok) return f;
+    if (!f.seat) return no("its session has ended, so there is nothing to restart. Words to it pick it up again");
+    const pane = String(f.seat.pane);
+    if (!f.seat.asleep) {
+      // Words that Corgi just took may not show as a turn yet, and would be lost with the program.
+      const waits = now ? "" : this.busy(f.seat, f.list) || (this.store.justSent(agent, WORDS_TAKE) ? "words just went to it" : "");
+      if (waits) return { ok: true, waits };
+      const bad = troubleOf(await this.corgi(["pane", "hibernate", pane]));
+      if (bad) return no(bad.why);
+    }
+    const bad = troubleOf(await this.corgi(["pane", "wake", pane]));
+    this.sight.refresh();
+    return bad ? no(`its program was ended, but did not start again: ${bad.why}. Its session is kept, and words to it wake it`) : { ok: true, waits: "" };
+  }
+
+  async stands(agent: Id): Promise<Done<{ how: "free" | "own" | "busy" | "gone" }>> {
+    const f = await this.find(agent);
+    if (!f.ok) return f;
+    return { ok: true, how: !f.seat ? "gone" : f.seat.asleep ? "free" : this.atWork(f.seat, f.list) ? "busy" : this.own(f.seat, f.list) === undefined ? "free" : "own" };
+  }
+
   async tabs(): Promise<Done<Tabs>> {
     const read = await listing(this.corgi);
     if (!read.ok) return no(read.why);
@@ -105,16 +139,22 @@ export class CorgiAgents implements Agents {
   }
   /** Why the pane of a session can't be closed. What is not known counts against it. */
   private stays(s: Seat, list: Listing): string {
-    const p = list.panes.find(p => p.id === s.pane)!, a = p.agent!, seen = this.sight.now.find(l => l.id === s.id)?.state;
     const screen = onScreen(list);
     if (!screen) return "it can't be told what you have open in Corgi";
     if (screen.has(s.pane)) return "you have it open in Corgi";
-    if (s.asleep) return "";
+    return s.asleep ? "" : this.busy(s, list);
+  }
+  /** What would be lost if its program ended now. What is not known counts as something. */
+  private busy(s: Seat, list: Listing): string {
+    const runs = this.own(s, list);
+    return this.atWork(s, list) || (runs === undefined ? "" : `its agent may still run something in the background${runs ? `: ${runs}` : ""}`);
+  }
+  private own(s: Seat, list: Listing) { return list.background.get(list.panes.find(p => p.id === s.pane)!.agent!.conversation ?? 0); }
+  private atWork(s: Seat, list: Listing): string {
+    const p = list.panes.find(p => p.id === s.pane)!, a = p.agent!, seen = this.sight.now.find(l => l.id === s.id)?.state;
     if (seen === "needs" || s.state === "blocked") return "its agent stopped for you";
     if (seen === "working" || s.state === "working" || a.tool_active || a.compacting || a.retry_at || a.subagents?.running || a.subagents?.blocked) return "its agent is working";
-    if (s.state !== "idle" || p.restoring || p.forking) return "it can't be told what its agent does";
-    const runs = list.background.get(a.conversation ?? 0);
-    return runs === undefined ? "" : `its agent may still run something in the background${runs ? `: ${runs}` : ""}`;
+    return s.state !== "idle" || p.restoring || p.forking ? "it can't be told what its agent does" : "";
   }
   async shut(what: { agents: Id[]; shells: number[] }): Promise<{ gone: number; stay: { agent?: Id; why: string }[] }> {
     const out: Awaited<ReturnType<Agents["shut"]>> = { gone: 0, stay: [] }, closed = new Set<number>();
@@ -161,7 +201,7 @@ export class CorgiAgents implements Agents {
     return !shown.window || (await this.desktop.raise(shown.window)) ? { ok: true } : no("Corgi shows it now, but its window could not be brought forward");
   }
 
-  async lastWords(agent: Id): Promise<{ text: string; at: number } | null> {
+  async lastWords(agent: Id): Promise<{ text: string; at: number; ended?: boolean } | null> {
     const cut = agent.indexOf(":"), provider = agent.slice(0, cut), path = this.transcripts.path(provider, agent.slice(cut + 1), this.store.agent(agent)?.transcript);
     return path ? this.transcripts.said(provider, path) : null;
   }

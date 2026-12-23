@@ -12,7 +12,7 @@ export interface Bar { order: Id[]; stars: Id[] }
 export interface Quiet { id: Id; title: string; project: Id; status: string; last: number; tabs: number; done: boolean }
 export interface Cleared { topics: Id[]; tabs: number; stay: { title: string; why: string }[] }
 
-const SHOWN_CLEARED = 60;
+const SHOWN_CLEARED = 60, NAME = 120;
 
 export class Tidy {
   constructor(private readonly f: Fetch) {}
@@ -31,6 +31,18 @@ export class Tidy {
     this.f.store.keep("bar", { ...bar, stars: [...bar.stars.filter(s => s !== id), ...(on ? [id] : [])] });
   }
 
+  /** What renamed projects were called at first. They stay sorted by that, so another name doesn't move them. */
+  first(): Record<Id, string> { return this.f.store.kept("first-names", {}); }
+  /** A name the user gives stays: no agent and no brief changes it. */
+  rename(id: Id, name: string) {
+    const to = name.replace(/\s+/g, " ").trim(), s = this.f.store, was = s.projects().find(p => p.id === id)?.name, first = this.first();
+    if (!to) throw Error("A name can't be empty.");
+    if (to.length > NAME) throw Error(`A name can have ${NAME} characters at most.`);
+    const r = s.topic(id) ? s.setTopic(id, "you", { title: to }) : s.renameProject(id, to);
+    if (!r.ok) throw Error(`${r.why[0]!.toUpperCase()}${r.why.slice(1)}.`);
+    if (was !== undefined && !(id in first)) s.keep("first-names", { ...first, [id]: was });
+  }
+
   // ---- what may go ----
 
   /** Why a topic stays, "" when nothing goes on there. */
@@ -42,6 +54,7 @@ export class Tidy {
     const live = this.f.agentsNow().filter(l => l.topic === t.id);
     if (live.some(l => l.state === "working")) return "its agent is working";
     if (live.some(l => l.state === "needs")) return "its agent stopped for you";
+    if (live.some(l => this.f.waits.of(l.id).length)) return "its agent waits for something";
     if (this.f.store.tasks({ topic: t.id }).some(x => !x.ended && ["going", "waiting"].includes(this.f.standing(x)))) return "a task there is under way";
     return "";
   }

@@ -1,5 +1,5 @@
 //! What the rest of Fetch knows of the agents that run in Corgi. Only this folder knows of panes, tabs and commands.
-import type { Delivery, Done, Id } from "../store/types";
+import type { Delivery, Done, Id, Part } from "../store/types";
 
 /** An agent as Corgi sees it now. Never stored. */
 export interface Live {
@@ -30,6 +30,10 @@ export interface Start {
   /** The name of one of the agents in the settings. */
   runner: string;
   pictures?: string[];
+  /** Its part of the topic, for one that works beside another. */
+  part?: Part;
+  /** The agent it is a copy of, one that `copies` says yes to. Then the folder and the runner are that one's. */
+  copy?: Id;
 }
 
 export interface Tabs { agents: { id: Id; topic: Id; why: string }[]; shells: { pane: number; folder: string }[] }
@@ -47,8 +51,17 @@ export interface Agents {
   deliver(): Promise<void>;
   /** `note` is something the user has to know or do for it to begin. */
   start(s: Start): Promise<Done<{ note: string }>>;
+  /** Whether another agent can begin with all that this one knows. */
+  copies(agent: Id): boolean;
+  /** The files it changed lately, newest first, as far as its own session shows them. */
+  changed(agent: Id): Promise<string[]>;
   /** Ends its current turn and its program. The session can be picked up again later. */
   stop(agent: Id): Promise<Done>;
+  /** Ends its program and starts it again on the same session, with what is installed now: the same as sleep and waking, so nothing is typed at it. While it
+   * does something this only says what (`waits`), unless `now`: then what it does is cut off. One that is asleep is woken. */
+  restart(agent: Id, now: boolean): Promise<Done<{ waits: string }>>;
+  /** What it does at this moment, read anew. own: its turn is over, but something it started still runs in the background. gone: it has no tab. */
+  stands(agent: Id): Promise<Done<{ how: "free" | "own" | "busy" | "gone" }>>;
   /** What has a tab in Corgi and could be closed, read anew: agents, each with why it has to stay, "" when it may go, and shells in which nothing runs. */
   tabs(): Promise<Done<Tabs>>;
   /** Closes these, each only when it may go as it stands at that moment. A session can be picked up again later. */
@@ -56,7 +69,7 @@ export interface Agents {
   /** Puts the user in front of its pane: Corgi shows it, and the window Corgi is in comes forward. */
   go(agent: Id): Promise<Done>;
   /** The last thing it wrote in its own session, from its transcript. */
-  lastWords(agent: Id): Promise<{ text: string; at: number } | null>;
+  lastWords(agent: Id): Promise<{ text: string; at: number; ended?: boolean } | null>;
   workspaces(): { id: number; name: string; folder: string }[];
   close(): void;
 }

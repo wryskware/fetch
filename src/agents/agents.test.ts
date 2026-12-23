@@ -359,6 +359,18 @@ test("last words come from the end of a large transcript, past long lines and wh
   expect(await agents.lastWords("claude:none")).toBeNull();
 });
 
+test("last words say that they ended the turn only when they did, and not when a turn after them was cut off", async () => {
+  const { agents, transcript } = setup(), said = (text: string, stop_reason: string | null) => ({ type: "assistant", timestamp: "2026-12-22T10:00:00Z", message: { model: "claude-test", stop_reason, content: [{ type: "text", text }] } });
+  const tool = { type: "assistant", timestamp: "2026-12-22T10:05:00Z", message: { model: "claude-test", stop_reason: "tool_use", content: [{ type: "tool_use", id: "t", name: "Bash", input: {} }] } }, user = (text: string) => ({ type: "user", timestamp: "2026-12-22T10:05:00Z", message: { role: "user", content: [{ type: "text", text }] } });
+  const cases: Record<string, object[]> = {
+    ended: [said("I will read it next.", "end_turn")], "cut off in its words": [said("I will", null)], "said before a tool": [said("I will read it.", "tool_use"), tool],
+    "a later turn cut off before any words": [said("I will read it next.", "end_turn"), user("Do the north first."), tool, user("[Request interrupted by user for tool use]")],
+  };
+  const got: Record<string, boolean> = {};
+  for (const [i, [what, lines]] of Object.entries(cases).entries()) { transcript(`s${i}`, ...lines); got[what] = !!(await agents.lastWords(`claude:s${i}`))?.ended; }
+  expect(got).toEqual({ ended: true, "cut off in its words": false, "said before a tool": false, "a later turn cut off before any words": false });
+});
+
 // ---- closing tabs ----
 
 /** The panes that were closed, in order. */
@@ -475,4 +487,220 @@ test("a shell with a program under it is not at rest, though nothing is in front
   // Real processes: this one has a child, and the child has none.
   const child = Bun.spawn(["cat"], { stdin: "pipe", stdout: "ignore" });
   try { expect([idle(child.pid), idle(process.pid), idle(), idle(2 ** 30)]).toEqual([1, 0, 0, 0]); } finally { child.kill(); }
+});
+
+// ---- restarting ----
+
+/** What Corgi was told to do, without what was only read. */
+const told = (c: FakeCorgi) => c.calls.map(x => x.args.join(" ")).filter(x => x !== "list --json");
+const ANEW = (pane: number) => [`pane hibernate ${pane}`, `pane wake ${pane}`];
+
+test("a restart is sleep and then waking of the pane the session is in now, also when the user has it open", async () => {
+  const { corgi, agents, time } = setup();
+  corgi.panes = [pane(1, "a"), pane(2, "b")];
+  corgi.show();
+  await time.pass(10);
+  // The panes changed hands since they were seen.
+  corgi.panes = [pane(1, "b"), pane(7, "a")];
+  corgi.viewers = [{ id: 1, pid: 100, active: 5, pane: 7 }, { id: 2, pid: 0, active: 1 }];
+  expect(await agents.restart("claude:a", false)).toEqual({ ok: true, waits: "" });
+  expect(told(corgi)).toEqual(ANEW(7));
+});
+
+test("nothing is done to an agent that is not at rest, and what is waited for is said; with `now` it is restarted all the same", async () => {
+  const holds: Record<string, (c: FakeCorgi, p: Pane) => unknown> = {
+    "it works": (_, p) => { p.state = "working"; },
+    "it is blocked": (_, p) => { p.state = "blocked"; },
+    "only the feed shows it waiting for the user": (_, p) => { p.status = "needs_input"; },
+    "it is compacting": (_, p) => { p.doing = { compacting: true }; },
+    "a tool is active": (_, p) => { p.doing = { tool_active: true }; },
+    "a subagent runs": (_, p) => { p.doing = { subagents: { running: 1, blocked: 0 } }; },
+    "a subagent is blocked": (_, p) => { p.doing = { subagents: { running: 0, blocked: 1 } }; },
+    "something runs in the background": (c, p) => { p.doing = { conversation: 12 }; c.background = [{ id: 12, background_tasks: { items: [{ label: "bake" }] } }]; },
+    "it is starting": (_, p) => { p.state = "initializing"; },
+    "its state is unknown": (_, p) => { p.state = "unknown"; },
+    "it says no state": (_, p) => { p.doing = { state: undefined }; },
+    "its pane is being restored": (_, p) => { p.also = { restoring: "claude" }; },
+  };
+  for (const [what, make] of Object.entries(holds)) {
+    const { corgi, agents, join, time } = setup(), a = join("a");
+    corgi.panes = [pane(1, "a")];
+    make(corgi, corgi.panes[0]!);
+    corgi.show();
+    await time.pass(10);
+    const r = await agents.restart(a, false);
+    expect([what, r.ok && !!r.waits, told(corgi)]).toEqual([what, true, []]);
+    expect([what, await agents.restart(a, true), told(corgi)]).toEqual([what, { ok: true, waits: "" }, ANEW(1)]);
+  }
+});
+
+test("words on their way to an agent, or just given to it, are not lost by a restart: it waits a few seconds", async () => {
+  const { corgi, agents, store, topic, join, time } = setup(), a = join("a"), b = join("b");
+  corgi.panes = [pane(1, "a"), pane(2, "b")];
+  let taken!: () => void;
+  const taking = new Promise<void>(r => { taken = r; });
+  corgi.answer = async args => { if (args[0] === "message") await taking; return undefined; };
+  store.send({ topic, agent: a, text: "go on" });
+  const sent = agents.deliver();
+  while (!corgi.of("message").length) await Bun.sleep(1);
+  const waits = async (id: string) => { const r = await agents.restart(id, false); return r.ok && !!r.waits; };
+  expect(await waits(a)).toBe(true);
+  taken();
+  await sent;
+  expect(await waits(a)).toBe(true);
+  expect(corgi.of("pane")).toEqual([]);
+  // Another agent's words hold nothing.
+  expect(await waits(b)).toBe(false);
+  await time.pass(60_000);
+  expect(await waits(a)).toBe(false);
+  expect(corgi.of("pane").map(c => c.args.join(" "))).toEqual([...ANEW(2), ...ANEW(1)]);
+});
+
+test("one that sleeps is only woken; one whose session is gone, or a Corgi that doesn't answer, is said and nothing is touched", async () => {
+  for (const now of [false, true]) {
+    const { corgi, agents, join } = setup(), a = join("a"), gone = join("gone");
+    corgi.panes = [pane(1, "a", { asleep: true }), pane(2, "b")];
+    expect(await agents.restart(a, now)).toEqual({ ok: true, waits: "" });
+    expect(told(corgi)).toEqual(["pane wake 1"]);
+    corgi.calls = [];
+    expect(await agents.restart(gone, now)).toEqual({ ok: false, why: expect.stringContaining("ended") });
+    corgi.answer = () => bad("connect ENOENT /x.sock");
+    expect(await agents.restart(a, now)).toEqual({ ok: false, why: expect.stringContaining("not running") });
+    expect(told(corgi)).toEqual([]);
+  }
+});
+
+test("a program that could not be ended is not woken; one that ended and did not start again is said to have kept its session", async () => {
+  for (const answer of [bad("Nope"), { code: null, out: "", err: "" }]) {
+    const { corgi, agents, join } = setup(), a = join("a");
+    corgi.panes = [pane(1, "a")];
+    corgi.answer = args => (args[1] === "hibernate" ? answer : undefined);
+    expect(await agents.restart(a, false)).toEqual({ ok: false, why: expect.stringMatching(/./) });
+    expect(told(corgi)).toEqual(["pane hibernate 1"]);
+    corgi.calls = [];
+    corgi.answer = args => (args[1] === "wake" ? bad("Nope") : undefined);
+    expect(await agents.restart(a, false)).toEqual({ ok: false, why: expect.stringMatching(/Nope.*session is kept/s) });
+    expect(told(corgi)).toEqual(ANEW(1));
+  }
+});
+
+// ---- news from Fetch itself ----
+
+test("how an agent stands is read anew: free, with something of its own in the background, busy or gone, and unknown while Corgi doesn't answer", async () => {
+  const bake = (c: FakeCorgi, p: Pane) => { p.doing = { conversation: 12 }; c.background = [{ id: 12, background_tasks: { items: [{ label: "bake" }] } }]; };
+  const cases: [string, "free" | "own" | "busy" | "gone", (c: FakeCorgi, p: Pane) => unknown][] = [
+    ["at rest", "free", () => {}], ["asleep", "free", (_, p) => { p.asleep = true; }], ["something runs in the background", "own", bake],
+    ["it works", "busy", (_, p) => { p.state = "working"; }], ["it works beside it", "busy", (c, p) => { bake(c, p); p.state = "working"; }], ["it stopped for the user", "busy", (_, p) => { p.state = "blocked"; }],
+    ["a subagent runs", "busy", (_, p) => { p.doing = { subagents: { running: 1, blocked: 0 } }; }], ["its tab is closed", "gone", c => { c.panes = []; }],
+  ];
+  for (const [what, how, make] of cases) {
+    const { corgi, agents, join } = setup(), a = join("a");
+    corgi.panes = [pane(1, "a")];
+    make(corgi, corgi.panes[0]!);
+    expect([what, await agents.stands(a)]).toEqual([what, { ok: true, how }]);
+    corgi.answer = () => bad("Nope");
+    expect([what, (await agents.stands(a)).ok]).toEqual([what, false]);
+  }
+});
+
+for (const mate of [false, true]) test(`news for an agent whose tab is closed before it could be told ${mate ? "goes to no other agent on the topic" : "opens no tab"}, and fails`, async () => {
+  const { corgi, agents, store, topic, join, time, transcript } = setup(), a = join("a");
+  transcript("a", says("done"));
+  if (mate) join("b");
+  const others = mate ? [pane(2, "b")] : [];
+  // It sleeps, and is being woken when the user closes its tab.
+  corgi.panes = [pane(1, "a", { asleep: true }), ...others];
+  const d = store.send({ topic, agent: a, text: "Your run ended.", auto: true });
+  await agents.deliver();
+  corgi.panes = others;
+  for (let i = 0; i < 15; i++) { await time.pass(60_000); await agents.deliver(); }
+  expect([corgi.of("tab new").length, corgi.of("message").map(c => c.args[1]), store.delivery(d)!.state]).toEqual([0, [], "failed"]);
+});
+
+// ---- several agents on one topic ----
+
+/** The first agent of the topic and one with a part of it, neither with a tab yet. */
+function pair() {
+  const w = setup(), first = w.join("a");
+  w.time.t++;
+  const part = w.store.seen({ provider: "claude", session: "p", topic: w.topic, name: "p", folder: w.dir, subject: "map of the lake", began: "x" }).id;
+  w.time.t++;
+  return { ...w, first, part };
+}
+
+test("words for a part whose tab was closed pick its session up and go to it alone, though the first agent is awake", async () => {
+  const { corgi, agents, store, topic, part, time, sent, transcript } = pair();
+  transcript("p", says("drawn"));
+  corgi.panes = [pane(1, "a")];
+  store.send({ topic, agent: part, text: "The map needs a scale." });
+  await agents.deliver();
+  await time.pass(3000);
+  expect(corgi.of("tab new").map(c => c.args.at(-1))).toEqual([expect.stringContaining("'--resume' 'p'")]);
+  expect(sent()).toEqual([]);
+  corgi.panes.push(pane(2, "p"));
+  await time.pass(20_000);
+  expect(sent()).toEqual([[part, "The map needs a scale."]]);
+});
+
+test("words with no part named wait for the first agent, asleep or closed, while one with a part is awake", async () => {
+  for (const asleep of [true, false]) {
+    const { corgi, agents, store, topic, first, time, sent, transcript } = pair();
+    transcript("a", says("dug"));
+    corgi.panes = [pane(2, "p"), ...(asleep ? [pane(1, "a", { asleep: true })] : [])];
+    store.send({ topic, text: "one" }); time.t++; store.send({ topic, agent: first, text: "two" });
+    await agents.deliver();
+    await time.pass(3000);
+    expect(sent()).toEqual([]);
+    corgi.panes = [pane(2, "p"), pane(1, "a")];
+    await time.pass(30_000);
+    expect(sent()).toEqual([[first, "one"], [first, "two"]]);
+  }
+});
+
+test("an agent hears once that its words to another could not be delivered, and nothing is said about that when it can't be told either", async () => {
+  for (const there of [true, false]) {
+    const { corgi, agents, store, topic, first, part, time, sent } = pair();
+    corgi.panes = there ? [pane(1, "a")] : []; // no transcript, so the other can't be picked up
+    store.send({ topic, agent: part, sender: first, text: "Which ink?" });
+    await agents.deliver();
+    await time.pass(15 * 60_000);
+    expect(corgi.of("message").map(c => [c.args[1], c.stdin!.includes("Which ink?")])).toEqual(there ? [[first, true]] : []);
+    expect(sent().length).toBe(there ? 1 : 0);
+    expect(store.waiting()).toEqual([]);
+    expect(store.deliveriesTo(first).length + store.deliveriesTo(part).length).toBe(2);
+  }
+});
+
+test("agents that write to each other on a topic the user closed do not open it again", async () => {
+  const { corgi, agents, store, topic, first, part, time } = pair();
+  corgi.panes = [pane(1, "a"), pane(2, "p")];
+  store.setTopic(topic, "you", { closed: true });
+  store.send({ topic, agent: first, sender: part, text: "The map is drawn." });
+  await agents.deliver();
+  await time.pass(60_000);
+  expect(store.topic(topic)!.closed).toBeGreaterThan(0);
+});
+
+test("a copy starts where the first one's session began, on its model, with a session of its own and the name of its part", async () => {
+  const { corgi, agents, topic, first, dir, transcript } = pair(), other = join(dir, "other"), part = { subject: "the birds", began: "y" }, ids: string[] = [];
+  mkdirSync(other);
+  transcript("a", says("dug", { effort: "low", message: { model: "claude-of-the-first", content: [{ type: "text", text: "dug" }] } }));
+  let l: Launch | null = null;
+  corgi.answer = args => {
+    if (args[0] !== "tab") return undefined;
+    const file = /'launch' '([^']+)'/.exec(args.at(-1)!)![1]!;
+    l = JSON.parse(readFileSync(file, "utf8"));
+    rmSync(file);
+    return ok();
+  };
+  for (let i = 0; i < 2; i++) {
+    expect(await agents.start({ topic, prompt: "go", folder: other, runner: "Deep", part, copy: first })).toMatchObject({ ok: true });
+    const { args, ...rest } = l!, after = (flag: string) => args[args.indexOf(flag) + 1];
+    expect(rest).toMatchObject({ topic, part, provider: "claude" });
+    expect([after("--resume"), after("--model"), after("--effort"), after("--name"), args.includes("--fork-session")]).toEqual(["a", "claude-of-the-first", "low", "the birds", true]);
+    ids.push(after("--session-id")!);
+  }
+  expect(corgi.of("tab new").map(c => c.args[c.args.indexOf("--cwd") + 1])).toEqual([dir, dir]);
+  expect(new Set(["a", ...ids]).size).toBe(3);
+  for (const id of ids) expect(id).toMatch(/^[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}$/);
 });

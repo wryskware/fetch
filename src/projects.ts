@@ -4,7 +4,8 @@ import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 
-export interface Place { name: string; folder: string }
+/** `plain`: a folder that is in no repository. */
+export interface Place { name: string; folder: string; plain?: boolean }
 
 /** A folder can become a repository, or go away, while the program runs. */
 const KEEP_MS = 60_000;
@@ -12,9 +13,9 @@ const known = new Map<string, { at: number; place: Place | null }>();
 
 /** The repository a folder is in, a worktree counting as its main one; a plain folder is its own project. The home folder and those above
  * it are none, and neither is a folder that is gone, unless it was inside a repository that is still there. */
-export function projectOf(folder: string): Place | null {
+export function projectOf(folder: string, anew = false): Place | null {
   if (!folder.startsWith("/")) return null;
-  const path = resolve(folder), old = known.get(path);
+  const path = resolve(folder), old = anew ? undefined : known.get(path);
   if (old && Date.now() - old.at < KEEP_MS) return old.place;
   const place = look(path);
   known.set(path, { at: Date.now(), place });
@@ -30,7 +31,14 @@ function look(path: string): Place | null {
     if (is === "folder") return named(at);
     if (is === "file") return named(mainOf(at, git) ?? at);
   }
-  return kind(path) === "folder" ? named(path) : null;
+  return kind(path) === "folder" ? { ...named(path), plain: true } : null;
+}
+
+/** Which of these folders a path counts for, "" for none: its repository's, or for one in no repository the nearest above it. */
+export function among(folders: string[], path: string): string {
+  const p = projectOf(path);
+  if (!p || folders.includes(p.folder) || !p.plain) return p && folders.includes(p.folder) ? p.folder : "";
+  return folders.filter(f => p.folder.startsWith(f + "/")).sort((a, b) => b.length - a.length)[0] ?? "";
 }
 
 /** A worktree's `.git` is a file that names its folder in the main repository, where `commondir` leads to what they share. A submodule has
@@ -44,6 +52,8 @@ function mainOf(at: string, git: string): string | null {
   return basename(common) === ".git" ? dirname(common) : common;
 }
 
-const named = (folder: string): Place => ({ name: basename(folder).replace(/(.)\.git$/, "$1"), folder });
+/** What a folder's project is called at first. */
+export const nameFor = (folder: string) => basename(folder).replace(/(.)\.git$/, "$1");
+const named = (folder: string): Place => ({ name: nameFor(folder), folder });
 function read(path: string) { try { return readFileSync(path, "utf8"); } catch { return ""; } }
 function kind(path: string) { try { const s = statSync(path); return s.isDirectory() ? "folder" : s.isFile() ? "file" : ""; } catch { return ""; } }

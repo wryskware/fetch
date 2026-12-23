@@ -3,6 +3,7 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { Store } from "./store/store";
 import { cleanUp, DAY, deferred, HOUR, MIN, rig, until, type Rig } from "./testing/fetch";
+import { wait } from "./waits";
 
 setDefaultTimeout(2000);
 afterEach(cleanUp);
@@ -37,6 +38,7 @@ const HOLDS: Record<string, (r: Rig, t: { id: string; agent: string }) => unknow
   "words on their way": (r, t) => { r.agents.held = true; r.store.send({ topic: t.id, agent: t.agent, text: "go on" }); },
   "a task that goes on": (r, t) => ok(r.store.setTask({ source: "agent" }, { topic: t.id, agent: t.agent, title: "Map it" })),
   "a task that waits for a job": (r, t) => ok(r.store.setTask({ source: "agent" }, { topic: t.id, agent: t.agent, title: "Map it", waits: { on: "job", why: "the bake" } })),
+  "a sleeping agent that asked Fetch to wait": (r, t) => { wait(r.store, { agent: t.agent, topic: t.id, what: "the bake", until: r.clock.now + DAY }); r.agents.set(t.agent, "asleep"); },
   "an agent that works": (r, t) => r.agents.set(t.agent, "working"),
   "an agent that stopped for the user": (r, t) => r.agents.set(t.agent, "needs"),
 };

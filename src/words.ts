@@ -9,6 +9,9 @@ export const phrase: Phrase = (d, tools) => {
   const head = card ? `[${whistle ? "whistle " : ""}card ${card}] ` : tools === "fetch" && d.wants && id ? `[card ${id}] ` : "";
   const pictures = d.pictures.length ? `\n\nPictures from the user:\n${d.pictures.join("\n")}` : "";
   const aside = d.aside ? `\n\n(${d.aside})` : "";
+  // The desk wrote who they are from.
+  if (d.sender) return `${d.text}${aside}`;
+  if (d.auto) return `${d.text}${aside}\n(Automatic, from Fetch: not the user's words.)`;
   const tail = !d.wants
     ? card ? `(Settled, no reply needed.${tools && ` To come back on it: ${whistle ? `whistle reply ${card} "…"` : `reply_on_card ${card}`}`})` : "(From the user, through Fetch.)"
     : !tools || !id || (whistle && !card) ? "(From the user, through Fetch. Answer here: your last message in this session is shown to them.)"

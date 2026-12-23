@@ -1,12 +1,14 @@
 //! A made-up world with made-up agents, and a script in the assistant's place, to try the page with nothing real behind it. The script follows a few word
 //! rules: it shows how the page behaves, not how well the assistant understands. Its tools are the real ones, called the real way.
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Agents, Live, Start } from "./agents/types";
 import type { ClaudeOptions, Doing, Turned } from "./assistant/claude";
 import { databaseIn } from "./home";
-import { MODELS, modelChoice, type Config, type ModelChoice } from "./settings";
+import { MODELS, Settings } from "./settings";
 import { Store } from "./store/store";
-import type { Done, Id } from "./store/types";
+import type { Done, Id, Part } from "./store/types";
+import { wait } from "./waits";
 
 const shot = (name: string) => join(import.meta.dir, "..", "demo", name), MIN = 60_000, HOUR = 60 * MIN;
 
@@ -34,6 +36,22 @@ const FISH = `Fish are back at dawn in every level I tried. To see it for yourse
 
 Near the pier they swim almost inside each other. I wrote down how to loosen them, in \`notes/schools.md\`, and can do it whenever you like.`;
 
+/** What an agent asked in its own session and filed nowhere. The reader finds the question in it. */
+const TILT = `Both tilts are modelled, and both fit the plate.
+
+One thing I can't settle myself: 5 degrees is lower at the front and prints without supports. 9 degrees is easier on the wrists, but needs supports that leave marks underneath. Which one should I print? I'd go with 5, since the marks bothered you on the last one.`;
+
+/** What comes back once a card is answered: by its agent and the option picked. */
+const AFTER: Record<string, { text: string; pictures?: string[] }> = {
+  "sky A": { text: "The moon is up in all seven levels. Boats read well from every pier, also far out.", pictures: ["moon.png"] },
+  "sky B": { text: "The northern lights are in all seven levels. I made the lanterns a little brighter, so the far boats stay easy to see.", pictures: ["aurora.png"] },
+  "sky C": { text: "The long dusk is in all seven levels. I took the violet down a little, so it reads as night sooner.", pictures: ["dusk.png"] },
+  "save A": { text: "The 214 old copies are gone, and 3.1 GB is free again. I opened every save once more after that: all fine." },
+  "save B": { text: "They stay. I wrote down to ask you again in a month." },
+  "tilt A": { text: "5 degrees it is. The case is ready to print, in one piece and without supports." },
+  "tilt B": { text: "9 degrees it is. I turned the case so that the marks end up under the feet, where nobody sees them." },
+};
+
 class DemoAgents implements Agents {
   private live: Live[] = [];
   private heard = new Set<() => void>();
@@ -42,8 +60,8 @@ class DemoAgents implements Agents {
   constructor(private readonly store: Store, private readonly pace = 1) {}
   take(from: DemoAgents) { this.live = from.live; }
   /** An agent on a topic, as if Corgi had it. */
-  add(session: string, topic: Id, name: string, state: Live["state"], line = "", mark: Live["mark"] = "", ago = 0): Id {
-    const a = this.store.seen({ provider: "claude", session, topic, name, folder: this.store.topic(topic)!.folder, tools: "fetch" });
+  add(session: string, topic: Id, name: string, state: Live["state"], line = "", mark: Live["mark"] = "", ago = 0, part?: Part): Id {
+    const a = this.store.seen({ provider: "claude", session, topic, name, folder: this.store.topic(topic)!.folder, tools: "fetch", ...part });
     this.live = [...this.live, { id: a.id, topic, state, line, mark, name, provider: "claude", folder: a.folder, since: Date.now() - ago }];
     return a.id;
   }
@@ -66,13 +84,18 @@ class DemoAgents implements Agents {
       if (!to) { this.store.mark(d.id, "failed", "no agent has worked on this topic yet"); continue; }
       this.store.mark(d.id, "arrived", "", to.id);
       this.work(to.id, ["Reading your words", "Editing files", "Trying it"], () => {
-        if (d.card) this.store.reply(d.card, to.id, { text: "Done as you said. It holds up in all four levels." });
+        const after = d.card && AFTER[`${to.id.split(":")[1]} ${this.store.question(d.card)?.settled?.option}`];
+        if (d.card) this.store.reply(d.card, to.id, after ? { text: after.text, pictures: after.pictures?.map(shot) } : { text: "Done the way you put it." });
         else this.store.report(to.id, { text: "That is in. I tried it from the pier and from open water.", to: d.message });
+        // What stood still for the answer is finished with it.
+        for (const t of after ? this.store.tasks({ topic: to.topic }).filter(t => t.agent === to.id && !t.ended) : []) { this.store.setTask({ id: t.id }, { steps: t.steps.map(s => ({ ...s, done: true })) }); this.store.endTask(t.id, "done"); }
       });
     }
   }
+  copies() { return true; }
+  async changed() { return []; }
   async start(s: Start): Promise<Done<{ note: string }>> {
-    const id = this.add(`new${++this.n}`, s.topic, s.runner, "working", "Reading the brief", "thinking");
+    const id = this.add(`new${++this.n}`, s.topic, s.runner, "working", "Reading the brief", "thinking", 0, s.part);
     const task = this.store.setTask({ source: "agent" }, { topic: s.topic, agent: id, title: this.store.topic(s.topic)!.title, steps: ["Look at what is there", "Build it", "Try it"].map(text => ({ text, done: false })) });
     const tick = (n: number) => task.ok && this.store.setTask({ id: task.id }, { steps: ["Look at what is there", "Build it", "Try it"].map((text, i) => ({ text, done: i < n })) });
     this.later(4000, () => tick(1));
@@ -80,12 +103,20 @@ class DemoAgents implements Agents {
     this.work(id, ["Reading the brief", "Looking through the folder", "Building", "Building", "Trying it", "Trying it"], () => {
       tick(3);
       if (task.ok) this.store.endTask(task.id, "done");
-      this.store.report(id, { text: "The first version is ready to look at.", pictures: [shot("dusk.png")] });
+      this.store.report(id, /lighthouse/i.test(this.store.topic(s.topic)!.title) ? { text: "The lighthouse stands at the end of the pier, and its light goes round.", pictures: [shot("lighthouse.png")] } : { text: "The first version is there. Say what you would change." });
     });
     return { ok: true, note: "" };
   }
   async stop(id: Id): Promise<Done> { this.set(id, { state: "asleep", line: "", mark: "" }); return { ok: true }; }
+  async restart(id: Id, now: boolean): Promise<Done<{ waits: string }>> {
+    if (!now && this.live.find(l => l.id === id)?.state === "working") return { ok: true, waits: "its agent is working" };
+    this.set(id, { state: "asleep", line: "", mark: "" });
+    await new Promise(r => this.later(700, () => r(null)));
+    this.set(id, { state: "idle" });
+    return { ok: true, waits: "" };
+  }
   private shells = [7, 8, 9].map(pane => ({ pane, folder: "/demo/harbour" }));
+  async stands(id: Id) { const l = this.live.find(l => l.id === id); return { ok: true as const, how: !l ? "gone" as const : l.state === "working" || l.state === "needs" ? "busy" as const : "free" as const }; }
   async tabs() { return { ok: true as const, shells: this.shells, agents: this.live.map(l => ({ id: l.id, topic: l.topic, why: l.state === "working" ? "its agent is working" : "" })) }; }
   async shut(what: { agents: Id[]; shells: number[] }) {
     this.live = this.live.filter(l => !what.agents.includes(l.id));
@@ -122,8 +153,7 @@ function past(path: string): { store: Store; agents: DemoAgents } {
   const say = (who: "you" | "fetch", text: string, ago: number, about: Id[] = [], to = "") => { when(ago); return store.say({ who, kind: "said", text, about, to }).id; };
 
   when(30 * HOUR);
-  const a = { sky: agents.add("sky", sky, "Opus high", "idle"), hull: agents.add("hull", boats, "Opus high", "working", "Tuning the big hull against the tide", "thinking", 12 * MIN), test: agents.add("test", boats, "test-author", "working", "Writing the drift tests", "tool", 3 * MIN),
-    save: agents.add("save", save, "Opus high", "idle"), sea: agents.add("sea", sea, "Opus low", "idle"), fish: agents.add("fish", fish, "Opus high", "asleep"), tilt: agents.add("tilt", tilt, "Astra high", "idle") };
+  const a = { sky: agents.add("sky", sky, "Opus high", "idle"), hull: agents.add("hull", boats, "Opus high", "working", "Tuning the big hull against the tide", "thinking", 12 * MIN), save: agents.add("save", save, "Opus high", "idle"), sea: agents.add("sea", sea, "Opus low", "idle"), fish: agents.add("fish", fish, "Opus high", "asleep"), tilt: agents.add("tilt", tilt, "Astra high", "idle") };
   const asked = (agent: Id, q: Parameters<Store["ask"]>[1]) => { const r = store.ask(agent, q); if (!r.ok) throw Error(r.why); return r.id; };
   const drift = asked(a.hull, { kind: "look", text: "Should boats drift after you let go?", options: [{ label: "A", line: "Yes, all of them the same" }, { label: "B", line: "No, they stop at once" }], pick: { label: "A", why: "It reads as water." } });
   when(26 * HOUR);
@@ -133,10 +163,28 @@ function past(path: string): { store: Store; agents: DemoAgents } {
   when(25 * HOUR - 20_000);
   store.say({ who: "fetch", kind: "act", text: "Told Boats steer like boats", to: you, about: [boats], data: { state: "done", do: "tell", detail: "the boats feel like shopping trolleys. can they be heavier?" } });
   say("fetch", "That goes to the agent on the boats, which has the hulls open anyway.", 25 * HOUR - 30_000, [boats], you);
+  // A night: a run ends while its agent sleeps, and the agent stops once with work left. Fetch sees to both.
+  const told = (topic: Id, short: string, detail: string) => store.say({ who: "fetch", kind: "act", chat: topic, text: `Told its agent: ${short}`, about: [topic], data: { state: "done", do: "tell", detail } });
+  when(11 * HOUR);
+  told(fish, "the run dawn-levels has ended", "Your run dawn-levels ended: done. You were at rest, so nothing may have told you.");
+  when(10 * HOUR);
+  told(fish, "it stopped with work left: the old harbour is not tried yet", "You ended your turn with work left, by your own words: the old harbour is not tried yet. If it is yours to do, do it now.");
   when(9 * HOUR);
   store.report(a.fish, { text: "Fish come back at dawn. Schools sit too close together near the pier, so I wrote down a way to loosen them and did not start it.", offer: { title: "Loosen the fish schools", doc: "", brief: "Raise the spacing near walls only." } });
   when(5 * HOUR);
-  asked(a.tilt, { kind: "direction", text: "How steep should the keyboard tilt?", options: [{ label: "A", line: "5 degrees: lower at the front, prints without supports" }, { label: "B", line: "9 degrees: easier on the wrists, and needs supports that leave marks underneath" }], pick: { label: "A", why: "You said the marks bothered you on the last one." } });
+  asked(a.tilt, { kind: "direction", found: TILT, text: "How steep should the keyboard tilt?", options: [{ label: "A", line: "5 degrees: lower at the front, prints without supports" }, { label: "B", line: "9 degrees: easier on the wrists, and needs supports that leave marks underneath" }], pick: { label: "A", why: "You said the marks bothered you on the last one." } });
+  // Two that worked beside the first agent on the boats: one is through, the other still goes.
+  const beside = (session: string, subject: string, line: string, words: string, state: Live["state"], doing = "", mark: Live["mark"] = "") => {
+    const m = store.say({ who: "fetch", kind: "act", chat: boats, text: line, about: [boats], data: { state: "done", do: "second", detail: words, subject, part: { subject, typed: "", words, pictures: [] } } });
+    return { id: agents.add(session, boats, "Opus high", state, doing, mark, 0, { subject, began: m.id }), line: m.id };
+  };
+  when(6 * HOUR);
+  const lamps = beside("lamps", "Lanterns", "Its agent gave a part to another one: Lanterns", "Give each boat a lantern that swings with it. The hulls are mine, so leave them alone.", "idle");
+  when(3.5 * HOUR);
+  store.partOver(lamps.id);
+  store.amend(lamps.line, { part: undefined });
+  void agents.shut({ agents: [lamps.id], shells: [] });
+  store.say({ who: "fetch", kind: "act", chat: boats, text: "“Lanterns” is finished, and the first agent lands it", about: [boats], data: { state: "done", do: "tell", detail: "Every boat has its lantern, and they swing with the hull. On the branch lanterns, checked in all levels." } });
   when(3 * HOUR);
   store.report(a.hull, { text: "The boats have their new lanterns. Here is the harbour as a short film, with the bell it now has.", files: [shot("harbour.webm"), shot("bell.ogg"), shot("lanterns.csv")] });
   you = say("you", "make the sea twice as big, and see that it still runs well on the old laptop", 2.5 * HOUR, [sea]);
@@ -144,7 +192,7 @@ function past(path: string): { store: Store; agents: DemoAgents } {
   when(2 * HOUR);
   store.report(a.save, { text: "Saves now survive a crash. I killed the game 200 times while it was saving, and every save opened again. The most lost was 40 seconds of play." });
   when(1 * HOUR);
-  asked(a.save, { kind: "approval", urgent: true, text: "May I delete the 214 old save copies? The new format has read all of them without an error. This can't be undone.", options: [{ label: "A", line: "Delete them now: 3.1 GB comes back" }, { label: "B", line: "Keep them for a month, then ask again" }], pick: { label: "B", why: "The space isn't needed yet, and a month of play would show anything the test missed." } });
+  asked(a.save, { kind: "approval", text: "May I delete the 214 old save copies? The new format has read all of them without an error. This can't be undone.", options: [{ label: "A", line: "Delete them now: 3.1 GB comes back" }, { label: "B", line: "Keep them for a month, then ask again" }], pick: { label: "B", why: "The space isn't needed yet, and a month of play would show anything the test missed." } });
   const task = (p: Parameters<Store["setTask"]>[1], source = "agent", ref = "") => { const r = store.setTask({ source, ref }, p); if (!r.ok) throw Error(r.why); return r.id; };
   const steps = (done: number, ...l: string[]) => l.map((text, i) => ({ text, done: i < done }));
   when(40 * MIN);
@@ -152,6 +200,8 @@ function past(path: string): { store: Store; agents: DemoAgents } {
   when(20 * MIN);
   asked(a.sky, { kind: "look", text: "Which night sky should the harbour have? The boats keep the same lanterns in all three.", blocks: "the sky for the other six levels", options: [{ label: "A", line: "Deep blue with a large moon: the clearest boats, the calmest mood" }, { label: "B", line: "Green northern lights: the most striking, and boats blend in a little near the horizon" }, { label: "C", line: "A long violet dusk: warm, but it reads as evening more than night" }],
     pick: { label: "A", why: "Boats stay readable at every distance, and the lights can come back as a rare event." }, pictures: ["moon.png", "aurora.png", "dusk.png"].map(shot) });
+  when(14 * MIN);
+  beside("test", "Drift tests", "Put another agent on Boats steer like boats: Drift tests", "Write tests for how far each hull drifts, while the first agent goes on with the hulls.", "working", "Trying the small hull against the tide", "tool");
   when(12 * MIN);
   you = store.say({ who: "you", kind: "said", chat: boats, text: "go for the heavier hull, and keep the small one quick", about: [boats] }).id;
   store.mark(store.send({ topic: boats, agent: a.hull, text: "go for the heavier hull, and keep the small one quick", message: you }), "arrived");
@@ -160,6 +210,7 @@ function past(path: string): { store: Store; agents: DemoAgents } {
   when(3 * MIN);
   task({ topic: boats, agent: a.hull, title: "Heavier hulls", steps: steps(2, "Measure how the hulls turn now", "Heavier big hull", "Quick small hull", "Drift tests", "A build you can play") });
   task({ topic: sea, title: "sea-large", time: { spent: 2 * HOUR, expected: 4.5 * HOUR }, now: "on the big machine" }, "labd", "job-1");
+  wait(store, { agent: a.sea, topic: sea, what: "the large sea, to try it on the old laptop", until: now + 5 * HOUR, run: "job-1" });
   store.setTask({ source: "agent", ref: "site" }, { topic: front, title: "New pictures", waits: { on: "agent", why: "the night harbour" } });
   when(0);
   store.keep("told", { seq: 0, at: now - 8 * HOUR });
@@ -194,13 +245,15 @@ class Script {
     await Bun.sleep(700);
     let reply = "", about: string[] = [];
     const q = seen && this.known.get(seen), option = q?.options?.map((o: string) => o.split(":")[0]).find((l: string) => new RegExp(`^(go with |option |take |yes,? )*${l}\\b(?! \\w)`, "i").test(words));
-    if (!said) { reply = "Saves now survive a crash: 200 kills in a row, and no save was lost. The boats have their lanterns, and fish come back at dawn, a little too close together. The larger sea is still baking."; about = [...this.known].filter(([k, v]) => /^K\d/.test(k) && /^(Saves|Boats|Fish|Bigger)/.test(v.title)).map(([k]) => k); }
+    if (!said) { reply = "Fish come back at dawn: that run ended in the night, so I woke its agent, and it tried the last level. Saves now survive a crash, 200 kills in a row. The boats have their lanterns, and the larger sea is still baking."; about = [...this.known].filter(([k, v]) => /^K\d/.test(k) && /^(Saves|Boats|Fish|Bigger)/.test(v.title)).map(([k]) => k); }
     else if (held && /\b(yes|ok|sure|go)\b/.test(w)) { await this.tool("settle_held", { act: held, yes: true }); reply = "Done."; }
-    else if (seen && option) { on({ step: "acting" }); await this.tool("answer", { question: seen, option, ...(w.length > 3 && { words }) }); reply = "Good. Its agent carries that through to the other levels."; about = [q.topic]; }
+    else if (seen && option) { on({ step: "acting" }); await this.tool("answer", { question: seen, option, ...(w.length > 3 && { words }) }); reply = "Its agent has that, and goes on."; about = [q.topic]; }
     else if (/\b(how|what|where|which|why)\b.*\?|status|going on/.test(w)) { const k = this.topic(w); reply = k ? `${this.known.get(k).title}: ${(this.known.get(k).status ?? "nothing new").replace(/^./, (c: string) => c.toLowerCase())}. ${this.known.get(k).next ? `Next: ${this.known.get(k).next.toLowerCase()}.` : ""}` : "Three things wait for you: the night sky, the old saves and the keyboard's tilt. The boats and the larger sea are being worked on."; about = k ? [k] : []; }
     else if (/\b(buy|order|publish|post|delete)\b/.test(w)) { const k = this.topic(w); on({ step: "acting" }); await this.tool(k ? "tell" : "start", { ...(k ? { topic: k } : { title: words.slice(0, 40), folder: "/demo/harbour" }), ask_first: /buy|order/.test(w) ? "money" : /delete/.test(w) ? "irreversible" : "public", ask: `Shall I go ahead with "${words.slice(0, 80)}"?` }); reply = "That can't be taken back, so I'm asking first."; about = k ? [k] : []; }
     else if (/^(remember|always|never|from now on)\b/.test(w)) { await this.tool("remember", { words }); reply = "I'll keep to that."; }
-    else if (/\b(start|make|build|write|draw|add|new|design|fix)\b/.test(w) && !this.topic(w)) { on({ step: "acting" }); await this.tool("start", { title: words.replace(/^(please |can you |start |make |build |add |write )+/i, "").slice(0, 44).replace(/^./, c => c.toUpperCase()), goal: "Something you can look at", folder: "/demo/harbour" }); reply = "Started. You will see its steps under Harbour as it goes."; }
+    // "Make a lighthouse" is a new thing, also where a topic has gulls round one.
+    else if (/\b(meanwhile|at the same time)\b/.test(w) && this.topic(w)) { const k = this.topic(w)!; on({ step: "acting" }); const subject = words.replace(/\b(please|meanwhile|at the same time)\b|[,.!]/gi, "").replace(/\s+/g, " ").trim().slice(0, 40).replace(/^./, c => c.toUpperCase()); reply = (await this.tool("second_agent", { topic: k, subject, how: "fork" })).startsWith("Not done") ? "As many agents are on that as may be." : "Another agent takes that, beside the one that is busy there."; about = [k]; }
+    else if (/^(please |can you |could you )*(start|make|build|write|draw|design)( me)? (a|an|another|some)\b/.test(w) || (/\b(start|make|build|write|draw|add|new|design|fix)\b/.test(w) && !this.topic(w))) { on({ step: "acting" }); await this.tool("start", { title: words.replace(/^(please |can you |start |make |build |add |write )+/i, "").slice(0, 44).replace(/^./, c => c.toUpperCase()), goal: "Something you can look at", folder: "/demo/harbour" }); reply = "Started. You will see its steps under Harbour as it goes."; }
     else { const k = this.topic(w) ?? q?.topic; if (k) { on({ step: "acting" }); await this.tool("tell", { topic: k }); reply = "It has that now."; about = [k]; } else reply = "The demo only follows a few words. Try \"how is the sky going?\", \"make a lighthouse\" or an answer to the question below."; }
     let out = "";
     for (const part of reply.split(/(?<=\s)/)) { if (this.stopped) break; on({ words: (out += part) }); await Bun.sleep(25); }
@@ -211,7 +264,10 @@ class Script {
 
 export function demo(dir: string) {
   const { store, agents } = past(databaseIn(dir));
-  let runs: ModelChoice = { model: MODELS.opus, effort: "low" };
-  const config = (): Config => ({ assistant: runs, agents: [{ name: "Opus high", agent: "claude", model: MODELS.opus, effort: "high", for: "ordinary work" }], default: "Opus high", folders: {}, relay: "" });
-  return { store, agents, settings: config, assistant: { now: () => runs, set: (a: string) => { runs = modelChoice(a, runs); } }, notice: () => "", sort: undefined, readable: (paths: string[]) => paths.filter(p => p.startsWith("/demo/")), open: (o: ClaudeOptions) => new Script(o) };
+  // A real settings file, in the demo's own folder.
+  const path = join(dir, "config.json"), opus = MODELS.opus;
+  writeFileSync(path, JSON.stringify({ assistant: { model: opus, effort: "low" }, reader: { model: MODELS.haiku, effort: "low" }, agents: [{ name: "Opus high", agent: "claude", model: opus, effort: "high", for: "ordinary work" }, { name: "Opus low", agent: "claude", model: opus, effort: "low", for: "quick, clear work" }, { name: "Astra high", agent: "codex", model: "gpt-6.3-astra", effort: "high", for: "3D models, and a second opinion" }],
+    default: "Opus high", folders: { harbour: "/demo/harbour", keyboard: "/demo/keyboard" }, relay: "" }, null, 2));
+  const file = new Settings(path);
+  return { store, agents, file, settings: () => file.now(), assistant: { now: () => file.now().assistant, set: (a: string) => void file.setAssistant(a) }, notice: () => file.error, sort: undefined, readable: (paths: string[]) => paths.filter(p => p.startsWith("/demo/")), open: (o: ClaudeOptions) => new Script(o) };
 }

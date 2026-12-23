@@ -26,7 +26,7 @@ function shared(a: string, b: string) {
 }
 
 /** A folder an agent can be started in, by the name the user has for it, and the open workspace it suits. */
-export interface Place { path: string; name: string; workspace: number }
+export interface Place { path: string; name: string; workspace: number; /** The project whose new work starts here. */ project?: string }
 export interface Workspace { id: number; cwd: string | null; /** The folders its agents work in. */ agents: string[] }
 
 /** The open workspace a folder suits: the one whose own folder it lies in, the deepest first; else the one with work nearest to it, and

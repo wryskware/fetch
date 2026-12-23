@@ -4,8 +4,8 @@ import { ends, fenced } from "./assistant/picture";
 import type { Option } from "./store/types";
 
 export const KINDS = ["question", "news", "nothing"] as const;
-/** For a question: its line, the answers its message offers, and the one the agent suggests. */
-export interface Sorted { kind: (typeof KINDS)[number]; ask: string; options: Option[]; pick: { label: string; why: string } | null }
+/** For a question: its line, the answers its message offers, and the one the agent suggests. Else `left`: what the agent still had to do, "" for nothing. */
+export interface Sorted { kind: (typeof KINDS)[number]; ask: string; options: Option[]; pick: { label: string; why: string } | null; left: string }
 
 export interface LastWords {
   title: string;
@@ -32,8 +32,9 @@ export const sortSchema = {
     },
     pick: { type: "object", additionalProperties: false, required: ["label", "why"], description: "The option the agent suggests; both empty when it suggests none.",
       properties: { label: { type: "string" }, why: { type: "string", description: "Its reason, one plain sentence." } } },
+    left: { type: "string", description: "news and nothing: work of the agent's own that it left unfinished, in a few words. Else empty." },
   },
-  required: ["kind", "ask", "options", "pick"],
+  required: ["kind", "ask", "options", "pick", "left"],
 };
 
 export const sortSystem = `You sort the last message an AI agent wrote in its own session, for the person it works for, the owner. The agent has
@@ -60,7 +61,13 @@ it means and what it costs or rules out when the message says so, at most about 
 go-ahead, there are two: A is going ahead, saying with what, and B is leaving it. When the answer is open (a name, a number, a
 description, something to do by hand), leave options empty: never make up a choice the message does not offer.
 
-pick: the option the agent recommends, by its label, and its own reason. Leave both empty when it recommends none.`;
+pick: the option the agent recommends, by its label, and its own reason. Leave both empty when it recommends none.
+
+left: for news and nothing only. Work the agent itself has not finished, by its own words: a next step it announces and has not taken,
+or something it waits for or means to look at later before it can go on. Say what, in at most about 12 words that make sense alone ("reading the
+result of the timing run"). Leave it empty when the work it was given is done; when it goes on only after the owner's word,
+hands or review, or stopped because the owner said so; and for ideas, offers, known limits, and what is for another agent
+or for some later time. When you are not sure, leave it empty.`;
 
 const line = (v: unknown, n: number) => { const s = typeof v === "string" ? v.replace(/\s+/g, " ").trim() : ""; return s.length <= n ? s : s.slice(0, n - 1) + "…"; };
 
@@ -76,10 +83,10 @@ function readOptions(raw: { options?: unknown; pick?: unknown }): Pick<Sorted, "
 export async function sortWords(ask: (q: { system: string; prompt: string; schema: object }) => Promise<unknown>, w: LastWords): Promise<Sorted> {
   const cut = (l: string[]) => l.slice(0, 6).map(s => ends(s, 700));
   const raw = (await ask({ system: sortSystem, schema: sortSchema,
-    prompt: `<data>\n${fenced({ topic: w.title, filed: cut(w.filed), answered: cut(w.answered), reported: cut(w.reported), last_message: ends(w.text, 12_000) })}\n</data>` })) as { kind?: unknown; ask?: unknown; options?: unknown; pick?: unknown };
+    prompt: `<data>\n${fenced({ topic: w.title, filed: cut(w.filed), answered: cut(w.answered), reported: cut(w.reported), last_message: ends(w.text, 12_000) })}\n</data>` })) as { kind?: unknown; ask?: unknown; options?: unknown; pick?: unknown; left?: unknown };
   const kind = KINDS.find(k => k === raw?.kind);
   if (!kind) throw Error("the reply names no kind");
-  if (kind !== "question") return { kind, ask: "", options: [], pick: null };
+  if (kind !== "question") return { kind, ask: "", options: [], pick: null, left: line(raw.left, 160) };
   // A question without its line still has the whole message under it.
-  return { kind, ask: line(raw.ask, 400) || "It asks you something.", ...readOptions(raw) };
+  return { kind, ask: line(raw.ask, 400) || "It asks you something.", ...readOptions(raw), left: "" };
 }

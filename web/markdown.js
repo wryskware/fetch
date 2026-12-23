@@ -92,7 +92,7 @@ const blocks = tokens => tokens.map(t => {
 
 const read = (f, text) => { try { return f(); } catch { return [text]; } };
 
-/** What an agent wrote, as elements. `links` has the ids of files it names. */
+/** What an agent wrote, as elements. `links` has the addresses of files it names. */
 export const prose = (text, cls = "", links = null) => el("div", { class: `prose ${cls}`.trim() }, read(() => { whole = text.toLowerCase(); files = links; try { return blocks(new Reader(how).lex(text)); } finally { files = null; } }, text));
 /** One line of it, where there is no place for a list or a heading. */
 export const inline = text => (text ? read(() => spans(line(text)), text) : []);

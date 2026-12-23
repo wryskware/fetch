@@ -109,7 +109,7 @@ export const views = {
             pegs.set(id, y0);
             const line = svg("path", { d: `M${edge} ${y0}C${edge + w * .48} ${y0} ${x - w * .55} ${y} ${x} ${y}`, fill: "none", stroke: c, "stroke-width": page.lit(id, true) ? 3.2 : 2.2, "stroke-linecap": "round", opacity: fade * (lit ? .45 + near * .55 : .08) });
             lit ? lines.push(line) : lines.unshift(line);
-            knots.push(svg("circle", { cx: x, cy: y, r: m.who === "settled" ? 5.5 : m.who === "report" ? 4 : 5, fill: m.who === "fetch" && !m.e.brief ? GROUND : c, stroke: c, "stroke-width": 2.2, opacity: fade * (lit ? 1 : .15) }));
+            knots.push(svg("circle", { cx: x, cy: y, r: m.who === "settled" ? 5.5 : m.who === "report" ? 4 : 5, fill: m.who === "fetch" ? GROUND : c, stroke: c, "stroke-width": 2.2, opacity: fade * (lit ? 1 : .15) }));
           }
         }
         for (const [id, y] of pegs) knots.push(svg("circle", { cx: edge, cy: y, r: 4, fill: page.colour(id), opacity: page.lit(id) ? 1 : .2 }));

@@ -589,3 +589,15 @@ test("a closed question is never in front again, open or as a ghost, and no answ
   }
   expect(closed).toBeGreaterThan(100); // the steps do close questions
 });
+
+// ---- a card asked for by name, as a click on a notification does ----
+
+test("a card that is asked for comes to the front, and what was begun on the other one waits there; one this chat doesn't have changes nothing", () => {
+  const s = open(a, b, c);
+  answer(s, "Y", "for a");
+  expect(s.to("c")).toBe(true);
+  expect([front(s), box(s)]).toEqual(["c", EMPTY]);
+  for (const id of ["nobody", "act"]) { s.heard([hold("act", "elsewhere")], [a, b, c]); expect([id, s.to(id), front(s)]).toEqual([id, false, "c"]); }
+  expect(s.to("a")).toBe(true);
+  expect(box(s)).toEqual({ chosen: "Y", text: "for a", pics: [] });
+});

@@ -1,10 +1,12 @@
 #!/usr/bin/env bun
+import type { News } from "./wakes";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { agentCommand, isAgentCommand, shell } from "./desk/cli";
 import { databaseIn, stateDir } from "./home";
 import { launch } from "./launch";
+import { Row } from "./row";
 
 const args = Bun.argv.slice(2);
 // What an agent files, and an agent being started: neither needs a running Fetch.
@@ -51,26 +53,25 @@ async function world() {
   const agents = new CorgiAgents({ store, settings: () => settings.now(), ownPane, state: dir }), quiet = flag("--quiet");
   if (quiet) {
     const no = async () => ({ ok: false as const, why: "this Fetch only looks" });
-    Object.assign(agents, { deliver: async () => {}, start: no, stop: no, go: no });
+    Object.assign(agents, { deliver: async () => {}, start: no, stop: no, restart: no, shut: async () => ({ gone: 0, stay: [] }), go: no });
   }
   const corgi = corgiRunner(process.env, 5000);
   let row: Promise<unknown> = Promise.resolve();
   return {
-    store, agents, settings: () => settings.now(), assistant: { now: () => settings.now().assistant, set: (a: string) => void settings.setAssistant(a) }, notice: () => settings.error,
+    store, agents, file: settings, settings: () => settings.now(), assistant: { now: () => settings.now().assistant, set: (a: string) => void settings.setAssistant(a) }, notice: () => settings.error,
     sort: quiet ? undefined : (w: Parameters<typeof sortWords>[1], signal: AbortSignal) => { const m = settings.now().reader ?? settings.now().assistant; return sortWords(q => askOnce({ ...q, ...m, signal, cwd: join(dir, "reader") }), w); },
     readable: (paths: string[]) => paths.filter(readable),
     async sources(signal: AbortSignal) {
-      const outside = { store, live: () => agents.now(), log, signal }, { labd } = await import("./sources/labd"), { web } = await import("./sources/web"), { whistle } = await import("./sources/whistle");
+      const outside = { store, live: () => agents.now(), news: (n: News) => fetch.wakes.add(n), over: (key: string) => fetch.wakes.over(key), log, signal }, { labd } = await import("./sources/labd"), { web } = await import("./sources/web"), { whistle } = await import("./sources/whistle");
       labd().start(outside);
       const old = whistleDir();
       if (existsSync(old)) whistle(old).start(outside);
       if (settings.now().relay && !quiet) web({ url: settings.now().relay, token: () => settings.relayToken(), briefs: join(dir, "briefs") }).start(outside);
     },
     /** Fetch's row in Corgi's sidebar, there only while something waits. The last call wins. */
-    tally(n: number, more: boolean) {
+    tally(says: string[]) {
       if (ownPane === null || quiet) return;
-      const by = ["--owner", String(process.pid)];
-      row = row.then(() => corgi(["pane", "status", String(ownPane), ...(n ? ["--name", "Fetch", "--state", "blocked", ...(more ? ["--attention", "needs_input"] : []), "--text", n === 1 ? "1 needs you" : `${n} need you`, ...by] : ["--clear", ...by])])).catch(() => {});
+      row = row.then(() => corgi(["pane", "status", String(ownPane), ...says, "--owner", String(process.pid)])).catch(() => {});
     },
   };
 }
@@ -102,7 +103,7 @@ const fetch = new Fetch({
 const updates = live ? new (await import("./updates")).Updates({ root, check: tryNew, idle: () => fetch.idle(), replace, changed: () => fetch.changed() }) : undefined;
 // The port is also what keeps a second Fetch off the same conversation.
 for (let tries = again ? 20 : 1; ; tries--) {
-  try { page = serve(fetch, { key: pageKey(dir), port, mode: live ? "live" : "demo", assistant: w.assistant, updates, notice: w.notice }); break; }
+  try { page = serve(fetch, { key: pageKey(dir), port, mode: live ? "live" : "demo", assistant: w.assistant, settings: w.file, updates, notice: w.notice }); break; }
   catch (e) {
     if (tries > 1) { await Bun.sleep(150); continue; }
     console.error(`Fetch can't use port ${port}: it may be running already. (${(e as Error).message})`);
@@ -114,12 +115,9 @@ fetch.start();
 const over = new AbortController(), stopUpdates = updates?.start();
 if ("sources" in w) await (w.sources as (s: AbortSignal) => Promise<void>)(over.signal);
 
-let waits = -1;
-const tally = () => {
-  const n = fetch.queue().length + fetch.holds().length;
-  // What was waiting when Fetch opened calls for nothing: the user is looking at it.
-  if (n !== waits) (w as { tally?: (n: number, more: boolean) => void }).tally?.(n, waits >= 0 && n > waits);
-  waits = n;
+const row = new Row(), tally = () => {
+  const says = row.says(fetch.queue().length + fetch.holds().length, page.calls());
+  if (says) (w as { tally?: (says: string[]) => void }).tally?.(says);
 };
 fetch.on(p => { if (p === "kept") tally(); });
 tally();

@@ -3,6 +3,8 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Agents, Live, Start } from "./agents/types";
+import { Another, Belongs } from "./belongs";
+import { Crew } from "./crew";
 import { Chats, type ChatsOptions } from "./assistant/chats";
 import { doubted, gate, setsOff, type GateContext } from "./assistant/gate";
 import { answerOf, clock, cut, ends, fenced, line, type Around, type Handles } from "./assistant/picture";
@@ -10,11 +12,14 @@ import { BRIEF } from "./assistant/says";
 import { readCall, type Act } from "./assistant/tools";
 import { keepShown, picturesIn, shownIn } from "./pictures";
 import { foldersUnder, fullPath, homeOf, namedIn, shortPath, type Place, type Workspace, workspaceFor } from "./places";
-import { projectOf } from "./projects";
+import { among, projectOf } from "./projects";
 import type { LastWords, Sorted } from "./reader";
 import type { Store } from "./store/store";
 import type { Agent, Done, Id, Message, Question, Task } from "./store/types";
 import type { Config } from "./settings";
+import { Restarts } from "./restarts";
+import { Waits } from "./waits";
+import { Wakes } from "./wakes";
 import { Tidy } from "./tidy";
 
 /** agreed: it had its yes, and what came of that is a line of its own. */
@@ -59,6 +64,14 @@ export class Fetch {
   readonly chats: Chats;
   readonly agents: Agents;
   readonly tidy = new Tidy(this);
+  readonly belongs: Belongs;
+  readonly restarts = new Restarts(this);
+  /** What agents wait for and have not heard yet. */
+  readonly wakes = new Wakes(this);
+  /** What agents asked Fetch to look after. */
+  readonly waits = new Waits(this);
+  /** Who works on what where several are on one topic. */
+  readonly crew = new Crew(this);
   private listeners = new Set<(p: Part) => void>();
   private lines = new Map<Id, Promise<unknown>>();
   /** Per chat, what the assistant is doing and what it has written so far. */
@@ -67,9 +80,10 @@ export class Fetch {
   private afoot = new Set<Promise<unknown>>();
   /** The brief that is being written or waits for its turn; `off` once it gives way. */
   private briefing: { done: Promise<void>; off: boolean } | null = null;
-  private readonly began: number;
+  readonly began: number;
   private lastTopic: Id = "";
-  private said = new Map<Id, { text: string; at: number; agent: Id }>();
+  /** What was written last in agents' own sessions: by topic that of its first agent, the newest where one took over from another, and by agent that of each with a part. */
+  private said = new Map<Id, { text: string; at: number; ended?: boolean; agent: Id; topic: Id }>();
   private folders: { file: string; all: string[] } | null = null;
   private scan: Promise<void> | null = null;
   private sorting = false;
@@ -83,6 +97,7 @@ export class Fetch {
     this.store = o.store;
     this.began = this.now();
     this.agents = o.agents;
+    this.belongs = new Belongs(this, this.home);
     mkdirSync(o.dir, { recursive: true, mode: 0o700 });
     this.chats = new Chats({ ...o.chats, store: o.store, around: () => this.around(), model: () => o.settings().assistant, dirs: () => this.dirs(), cwd: join(o.dir, "assistant"), clock: o.clock });
   }
@@ -94,11 +109,11 @@ export class Fetch {
 
   start() {
     // A restart cannot know what became of an act that was under way. Words that wait in the store are sent all the same.
-    for (const m of this.store.after(0, 1e9)) if (m.kind === "act" && m.data.state === "doing" && !m.data.delivery) this.store.amend(m.id, { state: "failed", why: "Fetch was closed while it ran; check the topic" });
+    for (const m of this.store.after(0, 1e9)) if (m.kind === "act" && m.data.state === "doing" && !m.data.delivery && m.data.do !== "second") this.store.amend(m.id, { state: "failed", why: "Fetch was closed while it ran; check the topic" });
     for (const m of this.store.held()) if (!m.data.act) this.store.amend(m.id, { state: "failed", why: "It was still waiting for your yes when Fetch was replaced. Say it again if you want it" });
     void this.lookAround();
-    this.stops.push(this.store.watch(() => { this.follow(); void this.keepFiles(); this.changed(); }), this.agents.watch(() => { void this.look(); this.changed("live"); }));
-    const every = setInterval(() => void this.look(), 20_000);
+    this.stops.push(this.store.watch(() => { this.follow(); this.crew.look(); void this.keepFiles(); this.changed(); }), this.agents.watch(() => { void this.look(); void this.restarts.look(); this.wake(); this.changed("live"); }));
+    const every = setInterval(() => { void this.look(); void this.restarts.look(); this.wake(); }, 20_000);
     this.stops.push(() => clearInterval(every));
     void this.look();
     void this.send();
@@ -106,10 +121,14 @@ export class Fetch {
   }
   async close() {
     this.ended.abort();
+    this.restarts.close();
+    this.wakes.close();
+    this.crew.end();
     for (const f of this.stops.splice(0)) f();
     await this.chats.close();
   }
-  private under<T>(work: Promise<T>): Promise<T> {
+  private wake() { this.waits.look(); void this.wakes.look(); this.crew.look(); }
+  under<T>(work: Promise<T>): Promise<T> {
     const mark: Promise<unknown> = work.catch(() => {}).finally(() => this.afoot.delete(mark));
     this.afoot.add(mark);
     return work;
@@ -150,16 +169,14 @@ export class Fetch {
   underWay() { return Object.fromEntries(this.doing); }
   lastWords(topic: Id) { return this.said.get(topic) ?? null; }
 
-  /** The agent words to a topic go to: one that lives, the busy one first; else the one last heard of. */
-  private lead(topic: Id): Agent | null {
-    const rank = { working: 0, needs: 1, idle: 2, asleep: 3 }, live = this.live(topic).sort((a, b) => rank[a.state] - rank[b.state] || b.since - a.since)[0];
-    return live ? this.store.agent(live.id) : this.store.agentsOn(topic).filter(a => a.provider !== "web").sort((a, b) => b.seen - a.seen)[0] ?? null;
-  }
+  /** The agent words to a topic go to. */
+  private lead(topic: Id) { return this.crew.first(topic); }
 
   places(): Place[] {
     const at = new Map<string, Place>(), spaces = this.workspaces();
-    const add = (path: string, name = "") => { if (path && path !== this.home && !at.has(path)) at.set(path, { path, name: name || path.slice(path.lastIndexOf("/") + 1), workspace: workspaceFor(path, spaces, this.home) }); };
+    const homes = new Map(this.store.projects().map(p => [p.home, p.name])), add = (path: string, name = "") => { if (path && path !== this.home && !at.has(path)) at.set(path, { path, name: name || path.slice(path.lastIndexOf("/") + 1), workspace: workspaceFor(path, spaces, this.home), ...(homes.has(path) && { project: homes.get(path) }) }); };
     for (const [name, path] of Object.entries(this.o.settings().folders)) add(path, name);
+    for (const path of homes.keys()) add(path);
     for (const w of this.agents.workspaces()) add(w.folder, w.name);
     for (const t of this.store.topics()) if (!t.closed) add(t.folder);
     for (const l of this.agents.now()) add(l.folder);
@@ -169,7 +186,7 @@ export class Fetch {
   private dirs() { return [...new Set([...this.o.readable(this.places().map(p => p.path)), picturesIn(this.o.dir), shownIn(this.o.dir), join(this.o.dir, "folders")])].sort(); }
   private around(): Around {
     const s = this.o.settings();
-    return { live: this.agents.now(), places: this.places(), runners: s.agents, usual: s.default, said: Object.fromEntries(this.said) };
+    return { live: this.agents.now(), places: this.places(), runners: s.agents, usual: s.default, said: Object.fromEntries(this.said), crews: Object.fromEntries([...this.crew.named()].map(([t, on]) => [t, on.map(a => ({ agent: a.id, subject: a.subject, state: this.live(t).find(l => l.id === a.id)?.state ?? "asleep" as const }))])), waits: this.agents.now().filter(l => l.state !== "working").flatMap(l => this.waits.of(l.id).map(w => ({ topic: l.topic, what: w.what, until: w.until }))) };
   }
 
   /** The open questions in the order they are brought: what was filed before what was only said, urgent ones, then the rest of the topic just
@@ -186,10 +203,17 @@ export class Fetch {
   /** Acts that wait for a yes, oldest first. */
   holds(): Message[] { return this.store.held(); }
 
+  /** What a task waits for: as its agent said there, or as it asked Fetch to look after while it rests. */
+  waitOf(t: Task): Task["waits"] {
+    if (t.ended || t.waits || !t.agent || !["fetch", "agent", "checklist"].includes(t.source)) return t.waits;
+    if (this.live(t.topic).some(l => l.id === t.agent && l.state === "working") || this.store.open().some(q => q.agent === t.agent)) return null;
+    const w = this.waits.of(t.agent)[0];
+    return w ? { on: "time", why: w.what, since: w.since } : null;
+  }
   /** How a task stands: worked out from what is so, never from what was claimed. */
   standing(t: Task): "waiting" | "going" | "stopped" | "done" | "dropped" | "failed" {
     if (t.how) return t.how;
-    if (t.waits) return "waiting";
+    if (this.waitOf(t)) return "waiting";
     if (this.store.open().some(q => q.topic === t.topic && t.topic && (!t.agent || q.agent === t.agent))) return "waiting";
     const on = this.live(t.topic).filter(l => !t.agent || l.id === t.agent || t.source === "fetch");
     // An agent at rest worked until its rest began.
@@ -303,6 +327,8 @@ export class Fetch {
       return this.told(await this.settleHeld(m, a.yes, t.pictures, t.touched));
     }
     if (a.do === "lines") return this.setLines(a, !!t.brief, t);
+    if (a.do === "rename") return this.rename(a, t);
+    if (a.do === "folder") return this.setFolder(a, t);
     if (a.do === "answer") a.rev = t.forms.get(a.question);
     const c = this.context(a, t), g = gate(a, c), detail = this.detail(a, t.words);
     if ("refuse" in g) return `Not done: ${g.refuse}.`;
@@ -322,12 +348,12 @@ export class Fetch {
   private context(a: Act, t: Pick<Turn, "chat" | "table" | "starts">): GateContext {
     const folder = a.do === "start" ? this.folderFor(a) : "";
     return { store: this.store, table: t.table, chat: t.chat, starts: t.starts, words: this.lately(t.chat), folder, known: !!folder && this.places().some(p => p.path === folder),
-      staffed: id => !!this.lead(id), mine: id => this.live(id).some(l => this.startedBy(l.id)) };
+      staffed: id => !!this.lead(id), full: id => this.crew.full(id), mine: (id, agent) => this.live(id).filter(l => (agent ? l.id === agent : l.state !== "asleep")).every(l => this.startedBy(l.id)) };
   }
-  private startedBy(agent: Id) { const a = this.store.agent(agent); return !!a && this.store.kept<Id[]>("started", []).includes(a.topic); }
-  /** The folder a start names, else the one of the topic or the offer it grows from. */
+  private startedBy(agent: Id) { const a = this.store.agent(agent); return !!a && (!!a.began || this.store.kept<Id[]>("started", []).includes(a.topic)); }
+  /** The folder a start names, else, of the topic or the offer it grows from, the one its project starts new work in, or its own. */
   private folderFor(a: Extract<Act, { do: "start" }>): string {
-    const from = a.from || (a.offer && this.store.message(a.offer)?.about[0]) || "", path = a.folder || (from && this.store.topic(from)?.folder) || "";
+    const from = a.from || (a.offer && this.store.message(a.offer)?.about[0]) || "", topic = from ? this.store.topic(from) : null, path = a.folder || this.store.projects().find(p => p.id === topic?.project)?.home || topic?.folder || "";
     const full = path && fullPath(path, this.home);
     return full && this.o.readable([full]).length ? full : "";
   }
@@ -349,7 +375,7 @@ export class Fetch {
     }
   }
   /** Starting an agent writes files and runs programs; what goes wrong there is an answer too. */
-  private async startAgent(s: Start): Promise<Done<{ note: string }>> {
+  async startAgent(s: Start): Promise<Done<{ note: string }>> {
     const r = await (async () => this.agents.start(s))().catch(e => ({ ok: false as const, why: (e as Error).message }));
     if (r.ok && this.store.topic(s.topic)?.closed) this.store.setTopic(s.topic, "fetch", { closed: false });
     return r;
@@ -372,7 +398,7 @@ export class Fetch {
     const m = line();
     if (a.do === "tell") {
       this.lastTopic = a.topic;
-      const words = passOn(a.words, t.words), lead = this.lead(a.topic);
+      const words = passOn(a.words, t.words), lead = a.agent ? this.store.agent(a.agent) : this.lead(a.topic);
       if (lead) {
         this.store.amend(m.id, { delivery: this.store.send({ topic: a.topic, agent: lead.id, text: words, message: m.id, wants: a.wants, pictures: t.pictures }) });
         void this.send();
@@ -381,16 +407,28 @@ export class Fetch {
       return this.staff(a.topic, words, t.pictures, m, "no agent was on it, so a new one picks it up");
     }
     if (a.do === "stop") {
-      const on = this.live(a.topic).filter(l => l.state !== "asleep");
+      const on = this.live(a.topic).filter(l => l.state !== "asleep" && (!a.agent || l.id === a.agent));
       if (!on.length) return fail("no agent is running on it", m);
       for (const l of on) { const r = await this.agents.stop(l.id); if (!r.ok) return fail(r.why, m); }
       this.store.amend(m.id, { state: "done" });
       return { ok: true, note: "" };
     }
+    if (a.do === "second") {
+      this.lastTopic = a.topic;
+      return this.crew.begin(a.topic, { subject: a.subject, how: a.how, typed: t.words, words: a.words, pictures: t.pictures, runner: a.runner }, m);
+    }
+    if (a.do === "split") {
+      const topic = this.crew.split(this.store.agent(a.agent)!, a.title, a.goal);
+      t.touched.add(topic);
+      this.said.delete(a.agent);
+      this.store.keep("started", [...this.store.kept<Id[]>("started", []), topic].slice(-300));
+      this.store.amend(m.id, { state: "done", made: topic }, [topic]);
+      return { ok: true, note: "Both agents are told." };
+    }
     if (a.do === "start") {
-      const s = this.o.settings(), folder = this.folderFor(a), offer = a.offer ? this.store.message(a.offer) : null, project = projectOf(folder);
+      const s = this.o.settings(), folder = this.folderFor(a), offer = a.offer ? this.store.message(a.offer) : null, all = this.store.projects(), at = among(all.flatMap(p => p.folders), folder), project = projectOf(folder);
       if (!folder) return fail("it isn't clear which folder it belongs in", m);
-      const topic = this.store.makeTopic({ title: a.title, titledBy: "fetch", goal: a.goal, from: a.from || offer?.about[0] || "", folder, project: project ? this.store.project(project.name, project.folder).id : this.store.projects().find(p => p.folders.some(f => folder === f || folder.startsWith(f + "/")))?.id ?? "" });
+      const topic = this.store.makeTopic({ title: a.title, titledBy: "fetch", goal: a.goal, from: a.from || offer?.about[0] || "", folder, project: all.find(p => p.folders.includes(at))?.id ?? (project ? this.store.project(project.name, project.folder).id : all.find(p => p.folders.some(f => folder === f || folder.startsWith(f + "/")))?.id ?? "") });
       const o = offer?.data.offer as { title: string; doc: string; brief: string } | undefined;
       const r = await this.startAgent({ topic: topic.id, folder, runner: a.runner || s.default, prompt: startBrief(a, t.words, o), pictures: t.pictures });
       if (!r.ok) { this.store.unmake(topic.id); return fail(r.why, m); }
@@ -412,26 +450,53 @@ export class Fetch {
   }
   private story(topic: Id, words: string): string {
     const t = this.store.topic(topic)!, told = this.store.chat(topic, { n: 60 }).filter(m => m.kind === "report" || m.kind === "settled" || m.kind === "note").slice(-12);
-    return [`You take over the topic "${t.title}" (${t.id}). The agent before you has ended.`, t.goal && `Done means: ${t.goal}`, t.status && `Where it stands: ${t.status}`, t.next && `Next: ${t.next}`,
+    const beside = this.crew.parts(topic).map(a => `“${a.subject}”`).join(", ");
+    return [`You take over the topic "${t.title}" (${t.id}). The agent before you has ended.`, beside && `Other agents have a part of it each and go on: ${beside}. They send you what they made, and you land it. tell_agent reaches them.`, t.goal && `Done means: ${t.goal}`, t.status && `Where it stands: ${t.status}`, t.next && `Next: ${t.next}`,
       told.length && `What came before, newest last:\n${told.map(m => `- ${m.kind === "settled" ? `The user was asked "${cut(String(m.data.question ?? ""), 200)}" and answered: ${cut(answerOf(this.store.question(m.card)!) || m.text, 400)}` : cut(m.text, 500)}`).join("\n")}`,
       "Read the topic with your tools before you go on.", `The user now says:\n${quoted(words)}`, RULES].filter(Boolean).join("\n\n");
   }
 
   private setLines(a: Extract<Act, { do: "lines" }>, brief: boolean, t: Turn): string {
-    const L: string[] = [];
+    const L: string[] = [], theirs: string[] = [];
     const g = gate(a, this.context(a, t));
     if ("refuse" in g) return `Not done: ${g.refuse}.`;
     for (const { topic: id, project, done, goal, ...rest } of a.topics) {
       const old = this.store.topic(id);
       if (!old) continue;
+      if (rest.title && old.titledBy === "you") {
+        if (rest.title !== old.title) theirs.push(old.title);
+        delete rest.title;
+        if (!project && !goal && done === undefined && !Object.keys(rest).length) continue;
+      }
       // A brief fills in a missing goal and can close a topic. Changing a goal or reopening is the user's.
       const set = { ...rest, ...(goal && !(brief && old.goal) && { goal }), ...(done !== undefined && !(brief && !done) && { closed: done }), ...(project && { project: this.store.project(project).id }) };
       this.store.setTopic(id, "fetch", set);
       if (brief) continue;
+      t.did = true;
       t.touched.add(id);
       L.push([set.goal && `Goal: ${set.goal}`, rest.status && `Now: ${rest.status}`, rest.next && `Next: ${rest.next}`, project && `Project: ${project}`].filter(Boolean).join("\n"));
       this.store.say({ who: "fetch", kind: "act", chat: t.chat, text: done ? `Closed ${old.title}` : `Updated ${old.title}`, to: t.said, about: [id], data: { state: "done", do: "lines", detail: L.at(-1) } });
     }
+    return theirs.length ? `Done, but these keep their names, as the owner chose them: ${data(fenced(theirs))}\nWhen the owner asks for another name, use rename.` : "Done.";
+  }
+  private rename(a: Extract<Act, { do: "rename" }>, t: Turn): string {
+    const topic = a.topic ? this.store.topic(a.topic) : null, project = a.topic ? null : this.store.findProject(a.project), old = topic?.title ?? project?.name;
+    if (old === undefined) return "Not done. There is no topic or project like that.";
+    try { this.tidy.rename((topic ?? project)!.id, a.name); } catch (e) { return `Not done. ${(e as Error).message}`; }
+    t.did = true;
+    if (topic) t.touched.add(topic.id);
+    this.store.say({ who: "fetch", kind: "act", chat: t.chat, text: `Renamed ${old}`, to: t.said, about: topic ? [topic.id] : [], data: { state: "done", do: "rename", detail: `New name: ${a.name}` } });
+    return "Done.";
+  }
+
+  private setFolder(a: Extract<Act, { do: "folder" }>, t: Turn): string {
+    const p = this.store.findProject(a.project);
+    if (!p) return "Not done. There is no project like that.";
+    let folder;
+    try { folder = this.belongs.change(p.id, a.how, a.folder, a.move); } catch (e) { return `Not done. ${(e as Error).message}${e instanceof Another ? " When that is what the owner wants, do it with move." : ""}`; }
+    t.did = true;
+    const text = a.how === "add" ? `${folder} now belongs to ${p.name}` : a.how === "drop" ? `${folder} no longer belongs to ${p.name}` : folder ? `New work for ${p.name} starts in ${folder}` : `New work for ${p.name} has no fixed folder`;
+    this.store.say({ who: "fetch", kind: "act", chat: t.chat, text, to: t.said, about: [], data: { state: "done", do: "folder" } });
     return "Done.";
   }
 
@@ -449,8 +514,11 @@ export class Fetch {
   private describe(a: Act): string {
     const title = "topic" in a && a.topic ? this.store.topic(a.topic)?.title ?? "" : "";
     if (a.do === "start") return `Started ${a.title}`;
-    if (a.do === "tell") return `Told ${title}`;
-    if (a.do === "stop") return `Stopped ${title}`;
+    const subject = "agent" in a && a.agent ? this.store.agent(a.agent)?.subject : "", part = subject && `, “${subject}”`;
+    if (a.do === "tell") return `Told ${title}${part}`;
+    if (a.do === "stop") return `Stopped ${title}${part}`;
+    if (a.do === "second") return `Put another agent on ${title}: ${a.subject}`;
+    if (a.do === "split") return `Made “${a.title}” a topic of its own`;
     if (a.do === "answer") return `Answered: ${this.store.question(a.question)?.asked.text ?? ""}`;
     return a.do === "remember" ? "Noted" : "Task";
   }
@@ -458,6 +526,7 @@ export class Fetch {
   private detail(a: Act, words: string): string {
     if (a.do === "start") return [a.goal && `Goal: ${a.goal}`, a.folder && !this.places().some(p => p.path === a.folder) && `Folder: ${shortPath(a.folder, this.home)}`, a.words].filter(Boolean).join("\n");
     if (a.do === "remember") return a.words;
+    if (a.do === "split") return a.goal && `Goal: ${a.goal}`;
     const o = a.do === "answer" ? this.store.question(a.question)?.asked.options.find(o => o.label === a.option) : undefined;
     return [o && `${o.label}: ${o.line}`, a.do === "stop" ? "" : ("words" in a && a.words) || words].filter(Boolean).join("\n");
   }
@@ -502,6 +571,7 @@ export class Fetch {
   stop(id: Id): Promise<void> {
     return this.under((async () => {
       const m = this.store.message(id), topic = m?.data.undo as Id | undefined;
+      if (m?.kind === "act" && m.data.state === "done" && m.data.part) return this.crew.undo(m);
       if (m?.kind !== "act" || m.data.state !== "done" || !topic) throw Error("There is nothing to stop there.");
       const on = this.live(topic).filter(l => l.state !== "asleep");
       if (!on.length) throw Error("Its agent isn't running.");
@@ -520,7 +590,7 @@ export class Fetch {
 
   // ---- words on their way ----
 
-  private send() { return this.under(this.agents.deliver().catch(() => {}).then(() => this.follow())); }
+  send() { return this.under(this.agents.deliver().catch(() => {}).then(() => this.follow())); }
   /** Brings the acts in line with what became of the words they sent. */
   private follow() {
     // An answer has no line of its own until it can't be delivered.
@@ -529,7 +599,12 @@ export class Fetch {
       const d = this.store.delivery(String(m.data.delivery));
       if (!d || d.state === "waiting") continue;
       // Words that may have arrived are not said twice.
-      if (d.state === "failed" && !/may have arrived/.test(d.why) && !this.agents.trouble() && !this.live(d.topic).length) { this.store.amend(m.id, { delivery: undefined }); void this.under(this.staff(d.topic, d.text, d.pictures, m, "its agent had ended, so a new one picks it up")); }
+      const meant = this.store.agent(d.agent), first = meant?.subject ? this.lead(d.topic) : null;
+      // The one with that part can't be had any more, so the first agent of the topic has it.
+      if (d.state === "failed" && !/may have arrived/.test(d.why) && !this.agents.trouble() && first && first.id !== d.agent) {
+        this.store.amend(m.id, { delivery: this.store.send({ topic: d.topic, agent: first.id, text: `${d.text}\n\n(This was for the agent on “${meant!.subject}”, which can't be reached any more. That part is yours now.)`, message: d.message, wants: d.wants, pictures: d.pictures }), why: "its agent is gone, so the first one has it" });
+        void this.send();
+      } else if (d.state === "failed" && !/may have arrived/.test(d.why) && !this.agents.trouble() && !this.live(d.topic).some(l => !this.store.agent(l.id)?.subject)) { this.store.amend(m.id, { delivery: undefined }); void this.under(this.staff(d.topic, d.text, d.pictures, m, "its agent had ended, so a new one picks it up")); }
       else this.store.amend(m.id, d.state === "failed" ? { state: "failed", why: d.why } : { state: "done", ...(d.why && { why: d.why }) });
     }
   }
@@ -551,8 +626,12 @@ export class Fetch {
             if (done && l.since > done) this.store.setTopic(l.topic, "fetch", { closed: false });
             continue;
           }
-          const w = await this.agents.lastWords(l.id).catch(() => null), old = this.said.get(l.topic);
-          if (w?.text.trim() && (!old || w.at >= old.at)) this.said.set(l.topic, { ...w, agent: l.id });
+          const w = await this.agents.lastWords(l.id).catch(() => null);
+          if (this.ended.signal.aborted) return;
+          const a = this.store.agent(l.id), key = a?.subject ? l.id : l.topic, old = this.said.get(key);
+          // A copy's session begins with what the first one said.
+          if (a?.subject && w && w.at < (this.store.message(a.began)?.at ?? a.joined)) continue;
+          if (w?.text.trim() && (!old || w.at >= old.at || old.topic !== l.topic)) this.said.set(key, { ...w, agent: l.id, topic: l.topic });
         }
         await this.sortNew();
       } while (this.lookAgain && !this.ended.signal.aborted);
@@ -566,21 +645,23 @@ export class Fetch {
     this.sorting = true;
     try {
       const s = this.store, read = s.kept<Record<Id, string>>("read", {});
-      const due = [...this.said].filter(([topic, w]) => {
-        const mark = Bun.hash(w.text).toString(36), age = this.now() - w.at, t = s.topic(topic);
+      const due = [...this.said].filter(([, w]) => {
+        const topic = w.topic, mark = Bun.hash(w.text).toString(36), age = this.now() - w.at, t = s.topic(topic);
         return t && !t.closed && age > STOOD_MS && age < RECENT_MS && read[w.agent] !== mark && (this.missed.get(mark) ?? 0) < 3 && this.live(topic).every(l => l.id !== w.agent || l.state !== "working");
       });
-      for (const [topic, w] of due.slice(0, 6)) {
+      for (const [key, w] of due.slice(0, 6)) {
         if (this.ended.signal.aborted) return;
+        const topic = w.topic, me = s.agent(w.agent);
         const mark = Bun.hash(w.text).toString(36), lately = s.chat(topic, { n: 40 });
         try {
-          const r = await this.o.sort({ title: s.topic(topic)!.title, text: w.text, filed: s.open().filter(q => q.topic === topic).map(q => q.asked.text), reported: lately.filter(m => m.kind === "report").slice(-6).map(m => m.text),
+          const r = await this.o.sort({ title: [s.topic(topic)!.title, me?.subject].filter(Boolean).join(": "), text: w.text, filed: s.open().filter(q => q.topic === topic).map(q => q.asked.text), reported: lately.filter(m => m.kind === "report").slice(-6).map(m => m.text),
             answered: s.settled({ topic, since: w.at }).map(q => `${q.asked.text} — ${answerOf(q)}`) }, this.ended.signal);
-          if (this.said.get(topic)?.text !== w.text || this.live(topic).some(l => l.id === w.agent && l.state === "working")) continue;
+          if (this.said.get(key)?.text !== w.text || this.live(topic).some(l => l.id === w.agent && l.state === "working")) continue;
           s.keep("read", { ...s.kept("read", {}), [w.agent]: mark });
           this.goesOn(w.agent);
           if (r.kind === "question") s.ask(w.agent, { kind: "direction", text: r.ask, options: r.options, pick: r.pick, found: w.text });
           else if (r.kind === "news") s.report(w.agent, { text: w.text }, undefined, w.at); // as old as it is, also when it is read late
+          if (r.left && w.ended && !me?.over) this.wakes.left(w.agent, w.at, r.left);
         } catch { this.missed.set(mark, (this.missed.get(mark) ?? 0) + 1); }
       }
     } finally { this.sorting = false; }

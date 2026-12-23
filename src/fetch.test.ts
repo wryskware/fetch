@@ -343,7 +343,7 @@ async function unfiled(sort: (w: LastWords) => Promise<Sorted>) {
   r.agents.words[lake.agent] = { text: "Mapped.\n\nShall I do the south too?", at: r.clock.now - HOUR };
   return { r, lake, seen };
 }
-const asks = async (): Promise<Sorted> => ({ kind: "question", ask: "Do the south shore too?", options: [], pick: null });
+const asks = async (): Promise<Sorted> => ({ kind: "question", ask: "Do the south shore too?", options: [], pick: null, left: "" });
 
 test("a question found in an agent's session comes up with its whole message, leaves while the agent goes on, and once answered stays away until it writes something new", async () => {
   const { r, lake, seen } = await unfiled(asks);
@@ -368,7 +368,7 @@ test("a question found in an agent's session comes up with its whole message, le
 });
 
 test("news found in an agent's session is as old as the agent's message, however late it is read, and is still news for the brief", async () => {
-  const { r, lake } = await unfiled(async () => ({ kind: "news", ask: "", options: [], pick: null }));
+  const { r, lake } = await unfiled(async () => ({ kind: "news", ask: "", options: [], pick: null, left: "" }));
   r.agents.words[lake.agent] = { text: "The survey is done.", at: r.clock.now - DAY };
   r.f.start();
   await until("it is filed", () => r.f.news().length);

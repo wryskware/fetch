@@ -31,13 +31,3 @@ export function asSteps(list: Checklist) {
   const all = [...list.values()], now = all.find(t => t.status === "in_progress");
   return { steps: all.map(t => ({ text: t.text, done: t.status === "completed" })), now: now ? now.doing || now.text : "" };
 }
-
-/** The ids labd gives its jobs: `1222-143000-label-1a2b`. */
-const JOB = /\b\d{4}-\d{6}-[A-Za-z0-9_-]{1,24}-[0-9a-f]{4}\b/g;
-/** The jobs a shell command sent off, by `lab` itself or a script named for it, by what it was and what it printed. What stands in quotes or in a here-document is text and no command. */
-export function jobsOf(command: string, printed: string): string[] {
-  const bare = command.replace(/<<-?\s*(['"]?)(\w+)\1[\s\S]*?\n\s*\2\b/g, " ").replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, "''"), sent = bare.match(/(?:^|[\s;&|(`/])lab\s+(?:submit|quick)\b|\b(?:re)?sub(?:mit)?\.(?:py|sh)\b/g) ?? [];
-  const ids = sent.length ? [...new Set(printed.match(JOB) ?? [])] : [];
-  // A look at the queue after it prints everybody's jobs.
-  return /\blab\s+(?!submit|quick)\w/.test(bare) ? ids.slice(0, sent.length) : ids;
-}

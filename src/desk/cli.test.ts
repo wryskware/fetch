@@ -97,13 +97,11 @@ test("for a session that is known they say its tools, what arrived, and which of
   expect((await run(p, ["unanswered", first, second], who)).out.trim()).toBe(second);
 });
 
-test("the checklist and the jobs that the mod passes on are kept for the session that runs it", async () => {
+test("the checklist that the mod passes on is kept for the session that runs it", async () => {
   const p = place(), who = CLAUDE("c1"), send = (steps: object[]) => run(p, ["checklist"], who, JSON.stringify({ steps, now: "" }));
   expect(await send([{ text: "dig", done: false }])).toEqual({ code: 0, out: "", err: "" });
   await send([{ text: "dig", done: true }, { text: "fill", done: false }]);
   expect(p.look(s => s.tasks())).toMatchObject([{ agent: "claude:c1", steps: [{ text: "dig", done: true }, { text: "fill", done: false }] }]);
-  expect(await run(p, ["job", "1222-143000-lake-1a2b"], who)).toEqual({ code: 0, out: "", err: "" });
-  expect(p.look(s => s.kept("labd:jobs", {}))).toEqual({ "1222-143000-lake-1a2b": "claude:c1" });
 });
 
 // ---- the words after a command ----

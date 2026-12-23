@@ -3,12 +3,12 @@ import { randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { homeOf, workspaceFor } from "../places";
-import type { Agent, Id } from "../store/types";
+import type { Agent, Id, Part } from "../store/types";
 import { corgiBin, listing, seats, troubleOf, type Clock, type Corgi, type Env, type Listing, type Trouble } from "./corgi";
 import type { Transcripts } from "./transcript";
 
 /** What waits in a file for the new tab. `db` is the store it reports to: the tab gets its environment from Corgi, not from Fetch. */
-export interface Launch { db: string; topic: Id; provider: string; args: string[]; prompt: string }
+export interface Launch { db: string; topic: Id; part?: Part; provider: string; args: string[]; prompt: string }
 export interface Runner { agent: string; model: string; effort: string }
 export type Opened = { ok: true } | ({ ok: false } & Trouble);
 
@@ -68,6 +68,14 @@ export class Opener {
     // Whoever removes the file has it: a tab that comes up later than this finds nothing to start.
     try { unlinkSync(file); } catch { return { ok: true }; }
     return r.ok || r.kind === "unknown" ? lasting("its tab never came up, so nothing was started") : r;
+  }
+
+  /** Whether another agent can begin with all that this one knows. */
+  copies(a: Agent): boolean { return a.provider === "claude" && !!this.o.transcripts.path(a.provider, a.session, a.transcript); }
+  /** What starts such a copy, on the model the first one has, whose session goes on by itself. It is found only from where that one began. */
+  async copy(a: Agent): Promise<{ folder: string; args: string[] }> {
+    const was = await this.o.transcripts.origin(a.provider, this.o.transcripts.path(a.provider, a.session, a.transcript));
+    return { folder: was.folder || a.folder, args: [...modelArgs({ agent: a.provider, ...was }), ...RESUME[a.provider]!(a.session), "--fork-session", "--session-id", randomUUID()] };
   }
 
   /** Opens a session again where it began, on the model it had. Its words are sent once it is there, like any others. */

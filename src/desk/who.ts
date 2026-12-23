@@ -27,5 +27,7 @@ export async function whoCalls(store: Store, env: Env, cwd: string, tools: Agent
   if (seat && (!c.session || seat.session === c.session)) return store.seen({ provider: seat.provider, session: seat.session, pane: c.pane, name: seat.name, folder: seat.folder || cwd, transcript: seat.transcript, tools });
   // Started by hand or by another agent. In that one's pane it works on the same topic.
   const topic = (env.FETCH_TOPIC && store.topic(env.FETCH_TOPIC)?.id) || (seat && store.agent(seat.id)?.topic) || undefined;
-  return store.seen({ provider: c.provider, session: c.session, ...(topic ? { topic } : { pane: c.pane }), folder: cwd, tools });
+  // Corgi may have this program in its pane and not know its session yet. Then the pane is its own, and what it was opened for is its as well.
+  const own = !!r?.ok && r.list.panes.some(p => p.id === c.pane && p.agent?.provider === c.provider && !p.agent.session);
+  return store.seen({ provider: c.provider, session: c.session, ...(topic && { topic }), ...((!topic || own) && { pane: c.pane }), folder: cwd, tools });
 }

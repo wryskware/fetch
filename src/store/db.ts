@@ -61,6 +61,17 @@ create index task_topic on task(topic);
 
 create table wish(id integer primary key, at integer not null, text text not null);
 create table mark(key text primary key, value text not null);
+`, `
+alter table project add column home text not null default '';
+`, `
+alter table delivery add column auto integer not null default 0;
+`, `
+alter table agent add column subject text not null default '';
+alter table agent add column began text not null default '';
+alter table agent add column over integer not null default 0;
+alter table launch add column subject text not null default '';
+alter table launch add column began text not null default '';
+alter table delivery add column sender text not null default '';
 `];
 
 export type Row = Record<string, any>;

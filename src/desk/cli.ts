@@ -11,10 +11,10 @@ import { whoCalls } from "./who";
 /** Each command, the tool it is, and what its bare words are. */
 const COMMANDS: Record<string, { tool: ToolName; bare: string[] }> = {
   ask: { tool: "ask_user", bare: [] }, report: { tool: "report_to_user", bare: ["text"] }, reply: { tool: "reply_on_card", bare: ["id", "text"] }, withdraw: { tool: "withdraw_card", bare: ["id"] },
-  cards: { tool: "cards", bare: ["id"] }, mine: { tool: "cards", bare: [] }, show: { tool: "cards", bare: ["id"] }, topic: { tool: "topic", bare: ["id"] }, note: { tool: "note", bare: ["text"] }, task: { tool: "task", bare: ["title"] },
+  cards: { tool: "cards", bare: ["id"] }, mine: { tool: "cards", bare: [] }, show: { tool: "cards", bare: ["id"] }, topic: { tool: "topic", bare: ["id"] }, note: { tool: "note", bare: ["text"] }, wait: { tool: "wait", bare: [] }, tell: { tool: "tell_agent", bare: ["to", "words"] }, second: { tool: "second_agent", bare: ["subject", "words"] }, task: { tool: "task", bare: ["title"] },
 };
 /** What only the mod and Codex use. */
-const OWN = ["tool", "here", "arrived", "unanswered", "checklist", "job", "mcp"];
+const OWN = ["tool", "here", "arrived", "unanswered", "checklist", "mcp"];
 export const isAgentCommand = (c: string | undefined): c is string => !!c && (c in COMMANDS || OWN.includes(c));
 
 export interface Io { env: Env; cwd: string; stdin(): Promise<string>; out(s: string): void; err(s: string): void }
@@ -35,7 +35,7 @@ export function inputOf(command: string, args: string[], stdin: string): { input
     if (p.type === "boolean") { input[key] = m[2] !== "false"; continue; }
     const value = m[2] ?? args[++n];
     if (value === undefined) return { why: `--${m[1]} needs a value` };
-    if (p.type === "array") (input[key] ??= [] as string[]) && (input[key] as string[]).push(value); else input[key] = value;
+    if (p.type === "array") (input[key] ??= [] as string[]) && (input[key] as string[]).push(value); else input[key] = p.type === "number" && value.trim() ? Number(value) : value;
   }
   if (words.length > bare.length) return { why: bare.length ? `too many words: put the text in quotes (fetch ${command} ${bare.map(b => b.toUpperCase()).join(" ")})` : `"${words[0]}" is not a flag; see fetch ${command} --help` };
   words.forEach((w, n) => { input[bare[n]!] = w; });
@@ -45,7 +45,7 @@ export function inputOf(command: string, args: string[], stdin: string): { input
 export function usage(command: string): string {
   const { tool, bare } = COMMANDS[command]!, t = TOOLS.find(t => t.name === tool)!, one = Object.fromEntries(Object.entries(ONE).map(([a, b]) => [b, a]));
   const flags = Object.entries(propertiesOf(tool)).filter(([k]) => !bare.includes(k)).map(([k, p]) => `  --${(p.type === "array" ? one[k] ?? k : k).replaceAll("_", "-")}${p.type === "boolean" ? "" : p.enum ? ` ${p.enum.join("|")}` : " …"}${p.type === "array" ? "   (again for each)" : ""}`);
-  return `fetch ${command}${bare.map(b => ` ${b.toUpperCase()}`).join("")}\n${flags.join("\n")}${flags.length ? "\n" : ""}${bare.includes("text") ? "  --stdin   takes the text from standard input\n" : ""}\n${t.description}\n`;
+  return `fetch ${command}${bare.map(b => ` ${b.toUpperCase()}`).join("")}\n${flags.join("\n")}${flags.length ? "\n" : ""}${bare.includes("text") || bare.includes("words") ? "  --stdin   takes the text from standard input\n" : ""}\n${t.description}\n`;
 }
 
 export async function agentCommand(command: string, args: string[], io: Io): Promise<number> {
@@ -65,11 +65,10 @@ export async function agentCommand(command: string, args: string[], io: Io): Pro
       return 0;
     }
     if (command === "tool" && !TOOLS.some(t => t.name === args[0])) return say({ ok: false, why: `there is no tool ${args[0]}` });
-    const parsed = command === "tool" || command === "checklist" || command === "job" ? null : inputOf(command, args, args.some(a => a === "--stdin" || a === "-") ? (await io.stdin()).trimEnd() : "");
+    const parsed = command === "tool" || command === "checklist" ? null : inputOf(command, args, args.some(a => a === "--stdin" || a === "-") ? (await io.stdin()).trimEnd() : "");
     if (parsed && "why" in parsed) return say({ ok: false, why: parsed.why });
     const me = await whoCalls(store, io.env, io.cwd);
     if (!me) return say(nobody);
-    if (command === "job") { store.keep("labd:jobs", Object.fromEntries([...Object.entries(store.kept<Record<string, string>>("labd:jobs", {})), ...args.map(a => [a, me.id])].slice(-500))); return 0; }
     if (command === "checklist") { const { steps, now } = JSON.parse(await io.stdin()); return say(desk.checklist(me, steps, now)); }
     if (command === "tool") return say(desk.run(args[0]!, JSON.parse((await io.stdin()) || "{}"), me));
     return say(desk.run(COMMANDS[command]!.tool, parsed!.input, me));

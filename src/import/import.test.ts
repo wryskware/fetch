@@ -154,7 +154,7 @@ test("a project is the repository, for a worktree the main one", () => {
   writeFileSync(join(tree, ".git"), `gitdir: ${repo}/.git/worktrees/lake-tree\n`);
   writeFileSync(join(repo, ".git/worktrees/lake-tree/commondir"), "../..\n");
   for (const d of [repo, join(repo, "src/deep"), tree, join(tree, "src"), join(repo, "gone")]) expect(projectOf(d)).toEqual({ name: "lake", folder: repo });
-  expect(projectOf(plain)).toEqual({ name: "plain", folder: plain });
+  expect(projectOf(plain)).toEqual({ name: "plain", folder: plain, plain: true });
   for (const d of [process.env.HOME!, "/", "", join(root, "gone")]) expect(projectOf(d)).toBeNull();
 });
 
@@ -169,7 +169,7 @@ test("the bridge brings in what is filed, said and taken back while it runs", as
   s.card("c2", "open");
   let told = 0;
   ended.unshift(s.store.watch(() => told++, 60_000));
-  whistle(s.w).start({ store: s.store, live: () => [], log: l => log.push(l), signal: end.signal });
+  whistle(s.w).start({ store: s.store, live: () => [], news() {}, over() {}, log: l => log.push(l), signal: end.signal });
   await until(() => s.store.question("c2"));
   // The agent was on a topic here already, and what it files goes there.
   expect(s.store.question("c1")!.topic).toBe("mine");

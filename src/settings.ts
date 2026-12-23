@@ -1,8 +1,10 @@
 //! Fetch's settings: `$XDG_CONFIG_HOME/fetch/config.json`, or the file `FETCH_CONFIG` names. The first start writes one to change. It is read again whenever
 //! it changes, so an edit counts from the next message on.
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, normalize } from "node:path";
+import { homeOf, shortPath } from "./places";
 
 type Env = Record<string, string | undefined>;
 export interface ModelChoice { model: string; effort: string }
@@ -82,6 +84,46 @@ export function parseSettings(text: string, home = process.env.HOME || homedir()
   return { assistant: claude("assistant"), ...(v.reader && { reader: claude("reader") }), agents, default: usual, folders, relay: v.relay ?? "" };
 }
 
+/** The file as the page shows it, or why it can't be read. */
+export type SettingsState = { /** Where it is. */ file: string; /** Names what is in it now. */ mark: string; broken: string } & Partial<{ assistant: ModelChoice; reader: ModelChoice | null; agents: Runner[]; default: string; folders: { name: string; path: string }[]; relay: string; token: boolean; models: string[]; efforts: string[] }>;
+const markOf = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 16);
+
+/** What is in the file after one change made on the page. Only what the change names differs, and nothing is checked here that `parseSettings` checks:
+ * - assistant, reader: `model` and `effort`; the reader without a model runs on the assistant's.
+ * - agent: `was` is the name it had, "" for a new one; with `usual` it becomes the usual one.
+ * - folder: the same with `name` and `path`.
+ * - drop-agent, drop-folder: `name`. */
+export function edited(file: any, c: Record<string, unknown>): object {
+  const s = (k: string) => (typeof c[k] === "string" ? (c[k] as string).trim() : ""), name = s("name"), was = s("was"), nameOf = (a: any) => String(a?.name ?? "").trim();
+  const agents = (Array.isArray(file.agents) ? file.agents : []) as any[], usual = file.default ?? nameOf(agents[0]), folders = Object.entries(file.folders ?? {}), gone = (what: string) => Error(`There is no ${what} called “${was || name}” any more.`);
+  switch (c.do) {
+    case "assistant": return { ...file, assistant: { ...file.assistant, ...modelChoice(`${s("model")} ${s("effort")}`, file.assistant) } };
+    case "reader": {
+      if (s("model")) return { ...file, reader: { ...file.reader, ...modelChoice(`${s("model")} ${s("effort")}`, file.reader ?? file.assistant) } };
+      const { reader: _, ...rest } = file;
+      return rest;
+    }
+    case "agent": {
+      const now = { name, agent: s("agent"), model: s("model"), effort: s("effort"), for: s("for") };
+      if (was && !agents.some(a => nameOf(a) === was)) throw gone("agent");
+      return { ...file, agents: was ? agents.map(a => (nameOf(a) === was ? { ...a, ...now } : a)) : [...agents, now], ...((c.usual === true || (was === usual && file.default !== undefined)) && { default: name }) };
+    }
+    case "drop-agent":
+      if (!agents.some(a => nameOf(a) === name)) throw gone("agent");
+      if (name === usual) throw Error(`“${name}” is the usual one. Make another one the usual one first.`);
+      return { ...file, agents: agents.filter(a => nameOf(a) !== name) };
+    case "folder":
+      if (!name || name.length > 40) throw Error("A folder needs a name of 1 to 40 characters.");
+      if (was && !folders.some(([n]) => n === was)) throw gone("folder");
+      if (name !== was && folders.some(([n]) => n === name)) throw Error(`Another folder is called “${name}”.`);
+      return { ...file, folders: Object.fromEntries(was ? folders.map(f => (f[0] === was ? [name, s("path")] : f)) : [...folders, [name, s("path")]]) };
+    case "drop-folder":
+      if (!folders.some(([n]) => n === name)) throw gone("folder");
+      return { ...file, folders: Object.fromEntries(folders.filter(([n]) => n !== name)) };
+  }
+  throw Error("Fetch doesn't know that setting.");
+}
+
 export class Settings {
   /** Why the file is not the one in use, "" when it is. */
   error = "";
@@ -114,15 +156,40 @@ export class Settings {
     try { return readFileSync(join(dirname(this.path), "relay-token"), "utf8").trim() || null; } catch { return null; }
   }
 
-  /** Changes what the assistant runs on, in the file, and leaves the rest of the file as it is. */
+  /** What the page shows of the file as it is now, with the paths as they are written there. */
+  state(): SettingsState {
+    const file = shortPath(this.path, homeOf(process.env));
+    try {
+      const text = readFileSync(this.path, "utf8"), c = parseSettings(text), folders = Object.entries(JSON.parse(text).folders ?? {}) as [string, string][];
+      return { file, mark: markOf(text), broken: "", assistant: c.assistant, reader: c.reader ?? null, agents: c.agents, default: c.default, folders: folders.map(([name, path]) => ({ name, path })), relay: c.relay, token: !!this.relayToken(), models: Object.values(MODELS), efforts: EFFORTS };
+    } catch (e) { return { file, mark: "", broken: (e as Error).message }; }
+  }
+
+  /** One change made on the page, to the file as the page knew it: `mark` names that. */
+  change(mark: string, c: Record<string, unknown>): void {
+    if (this.state().broken) throw Error("The settings file can't be read, so nothing was saved.");
+    this.write((old, text) => {
+      if (markOf(text) !== mark) throw Error("The settings were changed somewhere else meanwhile, so nothing was saved. This is how they are now.");
+      return edited(old, c);
+    });
+  }
+
+  /** Changes the file and leaves what this program doesn't know in it as it is. What could not be read again is not written. */
+  private write(change: (old: any, text: string) => object) {
+    const file = realpathSync(this.path), was = readFileSync(file, "utf8"), text = JSON.stringify(change(JSON.parse(was), was), null, 2) + "\n";
+    parseSettings(text);
+    writeFileSync(file + ".tmp", text, { mode: 0o600 });
+    chmodSync(file + ".tmp", statSync(file).mode & 0o777);
+    renameSync(file + ".tmp", file);
+    this.last = null;
+    this.now();
+  }
+
+  /** Changes what the assistant runs on. */
   setAssistant(args: string): ModelChoice {
     const c = modelChoice(args, this.now().assistant);
     if (this.error) throw Error(this.error);
-    const file = realpathSync(this.path), old = JSON.parse(readFileSync(file, "utf8")), text = JSON.stringify({ ...old, assistant: { ...old.assistant, ...c } }, null, 2) + "\n";
-    parseSettings(text);
-    writeFileSync(file + ".tmp", text, { mode: statSync(file).mode & 0o777 });
-    renameSync(file + ".tmp", file);
-    this.last = null;
+    this.write(old => ({ ...old, assistant: { ...old.assistant, ...c } }));
     return this.now().assistant;
   }
 }

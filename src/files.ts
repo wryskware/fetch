@@ -42,6 +42,9 @@ export function namedFiles(text: string, most = 40): Map<string, string> {
 /** An agent's page may run its scripts, but in a world of its own: it can't act as Fetch's page, and reaches nothing outside itself. */
 const ALONE = "sandbox allow-scripts allow-modals allow-downloads; default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob: data:; style-src 'unsafe-inline' data:; img-src data: blob:; font-src data:; media-src data: blob:; connect-src data: blob:; worker-src blob: data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
+/** The browser's own player loads the file a second time, from inside its page. Nothing in a film or a sound can run, and the types are sent as they are. */
+const PLAYER = "default-src 'none'; media-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'";
+
 /** The file, or the part of it that was asked for: a player asks for parts, and can't jump without them. */
 export function fileResponse(req: Request, path: string | undefined, headers: Record<string, string>): Response {
   const none = (status: number, more = {}) => new Response(null, { status, headers: { ...headers, ...more } });
@@ -52,7 +55,7 @@ export function fileResponse(req: Request, path: string | undefined, headers: Re
   const [kind, type] = typeOf(path), name = basename(path);
   const all = { ...headers, "Content-Type": type, "Accept-Ranges": "bytes",
     // The browser's own reader for PDF doesn't work under any policy, and lets nothing out of the file.
-    ...(type === "application/pdf" ? { "Content-Security-Policy": "frame-ancestors 'none'" } : { "Content-Security-Policy": ALONE }),
+    "Content-Security-Policy": type === "application/pdf" ? "frame-ancestors 'none'" : kind === "video" || kind === "audio" ? PLAYER : ALONE,
     "Content-Disposition": `${kind === "other" ? "attachment" : "inline"}; filename="${name.replace(/[^\x20-\x7e]|["\\%]/g, "_")}"; filename*=UTF-8''${encodeURIComponent(name).replace(/['()*]/g, c => `%${c.charCodeAt(0).toString(16)}`)}` };
   const file = Bun.file(path, { type }), part = /^bytes=(\d*)-(\d*)$/.exec(req.headers.get("range") ?? "");
   if (!part || (!part[1] && !part[2])) return new Response(file, { headers: { ...all, "Content-Length": String(size) } });

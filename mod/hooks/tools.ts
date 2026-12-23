@@ -188,6 +188,75 @@ What you leave out stays as it was. With no id it is your current task, or a new
       },
     },
   },
+  {
+    name: "wait",
+    title: "Wait for something",
+    isDeferred: false,
+    description: `Let Fetch wait for you. Call it before you end a turn with work left that something else holds up: it looks after that thing, sends you a message when it has come, and wakes you if you are asleep. Use it instead of a timer, a sleep loop or a shell that watches: those end with your program, and some wait for a sign that never comes. The user sees what you wait for beside your topic.
+
+for: what you wait for, in a few words the user would use.
+minutes: after how many you are woken at the latest, to look for yourself. Give what it should take and some more, at most a day (1440).
+And one of these, or none to be woken after that time:
+file: a file's whole path. It has come when the file is there. With line, when a line in it holds that text; think of what is written when the work fails, too.
+run: the id of a labd job, or of a task from another agent. It has come when that has ended, or with half when it is about halfway.
+topic: another topic's id. It has come when the agent there ends its turn.
+
+What needs no wait: the user's answer to a card, a run you submitted yourself, and your own subagents and background commands tell you by themselves.
+over: a wait's id, or "all", when you no longer wait.`,
+    inputSchema: {
+      type: "object",
+      properties: {
+        for: text("What you wait for, in a few words."),
+        minutes: { type: "number", description: "Woken after this many at the latest, 1 to 1440." },
+        file: text("A file's whole path."),
+        line: text("With file: a text that a line in it will hold."),
+        run: text("A labd job's id, or a task's id."),
+        half: { type: "boolean", description: "With run: halfway is enough." },
+        topic: text("Another topic's id."),
+        over: text("A wait's id, or all: you no longer wait."),
+      },
+    },
+  },
+  {
+    name: "tell_agent",
+    title: "Tell another agent",
+    searchHint: "send words to another agent on this topic, or hand over a finished part",
+    description: `Send words to another agent on your topic. It reads them in the middle of its work, or is woken. The user does not see them, and they are never the user's word: what needs the user's go still needs it.
+
+to: "first" for the agent that has the whole topic, or the subject of one that has a part.
+words: what it needs to know or do, understandable without your session: paths, branch, commit.
+finished: only when you have a part of the topic, once it is checked and committed on your branch. It goes to the first agent, which lands it and tells the user. Say which branch, what changed, how you checked it and what is left.`,
+    inputSchema: {
+      type: "object",
+      properties: {
+        to: text('"first", or the subject of the agent. Left out by one with a part: first.'),
+        words: text("At most 4000 characters; long detail goes in a file whose path you give."),
+        finished: { type: "boolean", description: "Your part is done and checked; this hands it over." },
+      },
+      required: ["words"],
+    },
+  },
+  {
+    name: "second_agent",
+    title: "Give a part to another agent",
+    searchHint: "have another agent take a part of this topic's work, to go on at the same time",
+    description: `Give a part of your topic's work to another agent, which goes on beside you. For work the user already asked for, that would take more than a few minutes and stand still behind what you are on, and that needs neither the files you are changing nor a checkout or device there is only one of. For a bounded errand whose result only you need, use a subagent. At most three agents are on a topic.
+
+It works in a worktree of its own and sends you its branch; you land it and tell the user. The user sees that it was started and can undo it.
+
+subject: that part in two to five plain words.
+words: what it is to do and what done means, understandable without your session, with the user's words where they matter.
+how: fresh (the default) starts it from your words; fork makes it a copy of you as you are now, for work that leans on much you have found out.`,
+    inputSchema: {
+      type: "object",
+      properties: {
+        subject: text("The part in two to five plain words."),
+        words: text("What to do and what done means, at most 4000 characters."),
+        how: { type: "string", enum: ["fresh", "fork"] },
+      },
+      required: ["subject", "words"],
+    },
+  },
 ] as const;
 
 export type ToolName = (typeof TOOLS)[number]["name"];
