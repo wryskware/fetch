@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="build" content="">
+<meta name="fonts" content="">
 <title>Fetch</title>
 <link rel="icon" href="icon.svg">
 <link rel="stylesheet" href="style.css">
@@ -16,7 +17,7 @@
   <footer><button id="tidy">Clear up</button><button id="prefs">Settings</button></footer>
 </aside>
 <main>
-  <div id="update" role="status" hidden></div>
+  <div id="top"><div id="update" role="status" hidden></div><section id="changes" aria-label="What's new" hidden></section></div>
   <header id="head"><div><button id="menu" aria-label="Show topics" aria-expanded="false">Topics</button><h2 id="title"></h2><button id="star" class="star" hidden></button><button id="more" class="quiet" aria-controls="topic" aria-expanded="false" hidden>About</button></div><div id="views" role="group" aria-label="How the chat is drawn"></div><dl id="topic" hidden></dl></header>
   <div id="scroll" tabindex="-1"><button id="earlier" class="quiet" hidden>Earlier messages</button><div id="talk" role="log" aria-label="Conversation"></div></div>
   <div id="dock">

@@ -21,7 +21,10 @@ cpSync(join(root, "demo"), join(play, "demo"), { recursive: true });
 cpSync(join(here, "node_modules/@sqlite.org/sqlite-wasm/dist/sqlite3.wasm"), join(play, "sqlite3.wasm"));
 const front = await Bun.file(join(play, "index.html")).text(), tag = '<script type="module" src="app.js"></script>';
 if (!front.includes(tag)) throw Error("web/index.html loads its script another way now; build.ts has to follow.");
-await Bun.write(join(play, "index.html"), front.replace(tag, '<script type="module" src="boot.js"></script>'));
+// The same Adobe fonts as the page round it, by the project that page names. A frame doesn't take them over.
+const project = /use\.typekit\.net\/(\w+)\.css/.exec(await Bun.file(join(here, "index.html")).text())?.[1], fonts = '<meta name="fonts" content="">';
+if (!project || !front.includes(fonts)) throw Error("The fonts are named another way now; build.ts has to follow.");
+await Bun.write(join(play, "index.html"), front.replace(tag, '<script type="module" src="boot.js"></script>').replace(fonts, `<meta name="fonts" content="${project}">`));
 
 // ---- the page round it ----
 

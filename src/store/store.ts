@@ -549,6 +549,8 @@ export class Store {
   wish(text: string, at = this.clock()) { this.change(() => this.db.insert("wish", { at, text })); }
   /** Small things the program itself remembers, by name. */
   kept<T>(key: string, otherwise: T): T { const r = this.db.one("select value from mark where key = ?", key); return r ? JSON.parse(r.value) : otherwise; }
+  /** Whether nobody has said or done anything here yet. */
+  empty(): boolean { return !this.db.one("select 1 from message limit 1"); }
   keep(key: string, value: unknown) { this.change(() => this.db.run("insert into mark(key, value) values (?, ?) on conflict(key) do update set value = excluded.value", key, JSON.stringify(value))); }
   close() { this.db.close(); }
 }

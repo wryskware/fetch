@@ -19,8 +19,15 @@
   --lamp-dim: #a39bc8;
   --lamp-key: #ffb454;
   --lamp-ink: #1b1206;
-  font: 15.5px/1.55 "Adwaita Sans", Inter, system-ui, sans-serif;
+  --plain: "Adwaita Sans", Inter, system-ui, sans-serif;
+  --titles: var(--plain);
+  font: 15.5px/1.55 var(--plain);
 }
+/* See fonts.js. */
+/* Its small letters are lower than those the page is laid out for. This makes them as high at every size, and then its lines are as long, too. */
+.adobe { --titles: hobeaux, var(--plain); font-family: aglet-sans, var(--plain); font-size-adjust: .54; }
+.adobe :is(code, pre, kbd) { font-size-adjust: none; }
+.adobe :is(h1, #head h2, .sheet h2) { font-family: var(--titles); font-size: 24px; line-height: 26px; font-size-adjust: none; font-weight: 700; letter-spacing: .004em; }
 * { box-sizing: border-box; margin: 0; }
 [hidden] { display: none !important; }
 html, body { height: 100%; }
@@ -286,11 +293,21 @@ svg.threads { position: fixed; inset: 0; width: 100vw; height: 100vh; pointer-ev
 /* The dock and the table */
 #dock { padding: 0 32px 16px; }
 #dock > * { max-width: 780px; margin-inline: auto; }
-#update { grid-row: 1; display: flex; align-items: center; gap: 12px; padding: 9px 18px; border-bottom: 1px solid var(--line); font-size: 14px; }
+#top { grid-row: 1; min-width: 0; }
+#update { display: flex; align-items: center; gap: 12px; padding: 9px 18px; border-bottom: 1px solid var(--line); font-size: 14px; }
 #update[hidden] { display: none; }
 #update p { margin: 0; flex: 1; min-width: 0; overflow-wrap: anywhere; }
 #update .go { border: 1px solid var(--cool); border-radius: 8px; padding: 4px 14px; background: var(--cool); color: var(--ground); font-weight: 640; }
 #update.trouble b { color: var(--bad); }
+#changes { padding: 11px 18px 13px; border-bottom: 1px solid var(--line); max-height: 40vh; overflow-y: auto; scrollbar-width: thin; }
+#changes header { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+#changes h3 { font-size: 15px; font-weight: 680; color: var(--bright); }
+.changes { list-style: none; margin: 0; padding: 0; font-size: 14px; line-height: 1.5; color: var(--dim); }
+.changes li { max-width: 92ch; padding-top: 5px; overflow-wrap: anywhere; }
+.list .changes li { padding: 5px 0 0; text-indent: 0; }
+.changes li::before { content: none !important; }
+.changes b { color: var(--text); font-weight: 600; }
+.sheet h4 { margin: 0; padding-top: 14px; font-size: 13px; font-weight: 600; color: var(--dim); }
 #busy { color: var(--cool); font-size: 14px; min-height: 24px; }
 #busy::first-letter { text-transform: uppercase; }
 #busy.trouble { color: var(--bad); }
@@ -534,6 +551,7 @@ label.tick { cursor: pointer; }
   #views button:disabled { display: none; }
   #head > #plan { padding: 0 14px 6px; }
   #head h2 { font-size: 18px; }
+  .adobe #head h2 { font-size: 21px; }
   #talk { padding: 8px 18px 14px; }
   #dock { padding: 0 12px 10px; }
   #table { --tall: 58vh; }

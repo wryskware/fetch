@@ -267,7 +267,7 @@ export function demo(dir: string) {
   // A real settings file, in the demo's own folder.
   const path = join(dir, "config.json"), opus = MODELS.opus;
   writeFileSync(path, JSON.stringify({ assistant: { model: opus, effort: "low" }, reader: { model: MODELS.haiku, effort: "low" }, agents: [{ name: "Opus high", agent: "claude", model: opus, effort: "high", for: "ordinary work" }, { name: "Opus low", agent: "claude", model: opus, effort: "low", for: "quick, clear work" }, { name: "Astra high", agent: "codex", model: "gpt-6.3-astra", effort: "high", for: "3D models, and a second opinion" }],
-    default: "Opus high", folders: { harbour: "/demo/harbour", keyboard: "/demo/keyboard" }, relay: "" }, null, 2));
+    default: "Opus high", folders: { harbour: "/demo/harbour", keyboard: "/demo/keyboard" }, relay: "", adobeFonts: "" }, null, 2));
   const file = new Settings(path);
   return { store, agents, file, settings: () => file.now(), assistant: { now: () => file.now().assistant, set: (a: string) => void file.setAssistant(a) }, notice: () => file.error, sort: undefined, readable: (paths: string[]) => paths.filter(p => p.startsWith("/demo/")), open: (o: ClaudeOptions) => new Script(o) };
 }

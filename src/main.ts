@@ -3,6 +3,7 @@ import type { News } from "./wakes";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { Changes } from "./changes";
 import { agentCommand, isAgentCommand, shell } from "./desk/cli";
 import { databaseIn, stateDir } from "./home";
 import { launch } from "./launch";
@@ -101,9 +102,10 @@ const fetch = new Fetch({
     log: v => { try { appendFileSync(join(dir, "turns.jsonl"), JSON.stringify(v) + "\n", { mode: 0o600 }); } catch {} } },
 });
 const updates = live ? new (await import("./updates")).Updates({ root, check: tryNew, idle: () => fetch.idle(), replace, changed: () => fetch.changed() }) : undefined;
+const changes = live ? new Changes(w.store, join(root, "CHANGES.md")) : undefined;
 // The port is also what keeps a second Fetch off the same conversation.
 for (let tries = again ? 20 : 1; ; tries--) {
-  try { page = serve(fetch, { key: pageKey(dir), port, mode: live ? "live" : "demo", assistant: w.assistant, settings: w.file, updates, notice: w.notice }); break; }
+  try { page = serve(fetch, { key: pageKey(dir), port, mode: live ? "live" : "demo", assistant: w.assistant, settings: w.file, updates, changes, notice: w.notice }); break; }
   catch (e) {
     if (tries > 1) { await Bun.sleep(150); continue; }
     console.error(`Fetch can't use port ${port}: it may be running already. (${(e as Error).message})`);

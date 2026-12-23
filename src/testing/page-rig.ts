@@ -90,14 +90,14 @@ export class FakeAgents implements Agents {
 export type Turn = (t: { text: string; tool(name: string, input: object): Promise<string>; writes(words: string): void; url: string; key: string }) => string | Promise<string>;
 
 /** Fetch with a script for the assistant: each turn takes the next of `turns`, and says "Noted." once there are none left. */
-export function rig(o: { dir?: string; file?: boolean; turns?: Turn[]; page?: Partial<PageOptions> } = {}) {
+export function rig(o: { dir?: string; file?: boolean; turns?: Turn[]; page?: Partial<PageOptions>; fonts?: string } = {}) {
   const dir = o.dir ?? tempHome(), state = join(dir, "state");
   mkdirSync(state, { recursive: true });
   const clock = { now: Date.now() }, store = new Store(o.file ? join(state, "fetch.db") : ":memory:", () => clock.now), agents = new FakeAgents(store), turns = o.turns ?? [], told: string[] = [];
   let runs = { model: "claude-one", effort: "low" }, served: ReturnType<typeof serve> | undefined;
   const fetch = new Fetch({
     store, agents, dir: state, home: join(dir, "home"), clock: () => clock.now, readable: p => p.filter(x => x.startsWith("/w/")), briefEveryMs: 0,
-    settings: () => ({ assistant: runs, agents: [{ name: "One", agent: "claude", model: "claude-one", effort: "low", for: "" }], default: "One", folders: {}, relay: "" }),
+    settings: () => ({ assistant: runs, agents: [{ name: "One", agent: "claude", model: "claude-one", effort: "low", for: "" }], default: "One", folders: {}, relay: "", adobeFonts: o.fonts ?? "" }),
     chats: {
       tools: () => `http://127.0.0.1:${served?.server.port ?? 1}/assistant`,
       open: c => ({

@@ -5,7 +5,7 @@ last_reviewed: 2026-12-22
 
 # A website for Fetch: the plan
 
-Built on 22 December 2026, and the owner said yes to going public the same day. The address and the host are decided. What it says comes from [[showcase]].
+Public since 22 December 2026, at <https://wryskware.dev/fetch/>. The address and the host are decided. What it says comes from [[showcase]].
 
 ## What it is for
 
@@ -99,14 +99,26 @@ Names below `wryskware.dev` have records of their own and go on as they are, and
 The other way is storage with a delivery network before it, as names below `wryskware.dev` have it already. It works for this address too: one more of these for `wryskware.dev`, and a folder in it for each project. Everything then stays with one provider, but every project
 has to write into the same storage.
 
+## A new version of the site
+
+The private history never leaves this computer, and a hook sees to that. What is public is the branch `public`: one commit with all of `main`'s files for each time it goes out.
+
+```sh
+git update-ref refs/heads/public "$(git commit-tree 'main^{tree}' -p public -m 'What is new')"
+git push origin public:main
+gh workflow run site.yml -R wryskware/fetch
+```
+
+It is public then, so the owner says yes first.
+
 ## In which order
 
 1. The address. Done.
 2. The demo shows what [[showcase]] needs. Done.
 3. The page, and the front page of `wryskware.dev`, on this computer. Done.
 4. The owner looks, and says yes to going public. Done, with the name Fetch.
-5. The repository `wryskware.github.io`, with the domain set in it; the domain verified; the records; then this repository's pages, by the workflow.
-6. The repository's link on GitHub leads to the site, and the readme is cut down to the practical one.
+5. The repository `wryskware.github.io`, with the domain set in it; the records; then this repository's pages, by the workflow. Done. If GitHub makes no certificate, take the domain out of that repository's Pages settings and set it again: it asks for one only then. The domain is still to be verified at GitHub, by the owner.
+6. The repository's link on GitHub leads to the site. Done. The readme is still to be cut down to the practical one.
 
 ## Left to the owner
 

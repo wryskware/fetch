@@ -1,5 +1,6 @@
 // The settings: what this browser calls the user for, and what Fetch keeps in its file. Everything counts as soon as it is changed; only an agent or a
 // folder, which has several fields, is saved with a button.
+import { byDay } from "./changes.js";
 import { closesBeside, el } from "./dom.js";
 
 export const modelName = m => (/^claude-/.test(m) ? m.replace(/^claude-/, "").replace(/-(\d+)-(\d+).*$/, " $1.$2").replace(/^./, c => c.toUpperCase()) : m);
@@ -135,6 +136,17 @@ export function settings(box, { ask, calling }) {
     : el("div", { class: "item" }, el("p", {}, title, lines.filter(Boolean).map(l => el("small", {}, l))), button("Change", () => write(what, x.name, { ...x }), "quiet", { "data-f": `${what} ${x.name}`, "aria-label": `Change ${x.name}` })));
   const adding = (what, label, blank) => (draft?.what === what && !draft.was ? (what === "agent" ? agentForm() : folderForm()) : button(label, () => write(what, "", blank()), "quiet add", { "data-f": `add ${what}` }));
 
+  function fontsForm() {
+    const of = el("input", { type: "text", value: file.adobeFonts, maxLength: 1000, autocomplete: "off", spellcheck: false, placeholder: "None", "aria-label": "Adobe Fonts project", "data-f": "fonts" });
+    const f = el("form", { class: "adds" }, of, el("button", { type: "submit", class: "quiet" }, "Save"));
+    f.addEventListener("submit", async e => {
+      e.preventDefault();
+      const was = file.adobeFonts;
+      if (await change({ do: "fonts", project: of.value }) && file.adobeFonts !== was) say("Saved. Refresh the page to see it.");
+    });
+    return f;
+  }
+
   function drawFile() {
     if (!file) return;
     if (file.broken) return put(kept, el("h3", {}, "Fetch itself"), el("p", { class: "bad" }, `The settings file can't be read: ${file.broken}`), el("p", { class: "lead" }, `Fetch goes on with the last settings that were good. Mend ${file.file} by hand; until then nothing in it can be changed here.`), button("Look again", load, "quiet add", { "data-f": "again" }));
@@ -143,13 +155,22 @@ export function settings(box, { ask, calling }) {
       file.agents.map(a => row("agent", a, [el("b", {}, a.name), a.name === file.default && el("i", {}, "the usual one")], `${PROGRAMS[a.agent]}, ${modelName(a.model)}, ${a.effort}`, a.for)), adding("agent", "Add an agent", () => ({ name: "", agent: "claude", model: file.assistant.model, effort: "high", for: "" })),
       el("h3", {}, "Folders"), el("p", { class: "lead" }, "Your own names for folders. Work can start in any other one too."),
       file.folders.map(f => row("folder", f, el("b", {}, f.name), f.path)), adding("folder", "Add a folder", () => ({ name: "", path: "" })),
+      el("h3", {}, "Fonts"), el("p", { class: "lead" }, "Hobeaux for titles and Aglet Sans for text, from an Adobe Fonts project of yours that has Hobeaux Bold and Aglet Sans Regular and Bold. Paste its id or the line Adobe gives you. Without one, Fetch uses your computer's own font."), fontsForm(),
       el("h3", {}, "Relay for web chats"), el("p", { class: "lead" }, file.relay ? [el("span", { class: "address" }, file.relay), file.token ? ". Its token is there." : ". Its token is missing."] : "None is set."), el("p", { class: "note" }, `All but the alerts is kept in ${file.file}. The relay can only be changed there.`));
   }
   async function load() {
     try { file = await ask("/settings"); say(""); drawFile(); } catch (e) { put(kept, el("h3", {}, "Fetch itself"), el("p", { class: "bad" }, e instanceof TypeError ? "Fetch isn't running, so its settings can't be shown." : capital(e.message))); }
   }
 
-  const close = () => box.close(), list = el("div", { class: "list", tabIndex: -1 }, alerts, kept);
+  // ---- what is new ----
+
+  const all = el("div"), news = el("details", { ontoggle: async () => {
+    if (!news.open) return;
+    try { const c = await ask("/changes"); all.replaceChildren(...(c.length ? byDay(c).flat() : [el("p", { class: "note" }, "Nothing is noted yet.")])); }
+    catch { all.replaceChildren(el("p", { class: "bad" }, "Fetch isn't running, so its list can't be shown.")); }
+  } }, el("summary", {}, "What's new in Fetch"), all);
+
+  const close = () => box.close(), list = el("div", { class: "list", tabIndex: -1 }, alerts, kept, news);
   box.append(el("div", { class: "sheet" }, el("header", {}, el("h2", {}, "Settings"), button("Close", close)), list, el("footer", {}, bad, done)));
   closesBeside(box);
   calling.watch(() => { if (box.open) drawAlerts(); });
@@ -159,6 +180,7 @@ export function settings(box, { ask, calling }) {
     asked = false;
     say("");
     kept.replaceChildren();
+    news.open = false;
     drawAlerts();
     box.showModal();
     list.scrollTop = 0;

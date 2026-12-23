@@ -184,7 +184,7 @@ export function rig(o: RigOptions = {}) {
   const home = tempHome(), root = join(home, ".."), folder = (path: string) => { const p = join(home, path); mkdirSync(p, { recursive: true }); return p; };
   const clock = { now: Date.UTC(2030, 0, 1, 12) }, store = new Store(join(root, "fetch.db"), () => clock.now), agents = new FakeAgents(store, clock), model = new Model();
   undo.push(() => store.close());
-  const config: Config = { assistant: { model: "claude-test-one", effort: "low" }, agents: [{ name: "Usual", agent: "claude", model: "claude-test-two", effort: "low", for: "" }], default: "Usual", folders: {}, relay: "" };
+  const config: Config = { assistant: { model: "claude-test-one", effort: "low" }, agents: [{ name: "Usual", agent: "claude", model: "claude-test-two", effort: "low", for: "" }], default: "Usual", folders: {}, relay: "", adobeFonts: "" };
   const isFolder = (p: string) => { try { return statSync(p).isDirectory(); } catch { return false; } };
   const make = () => {
     const f = new Fetch({ store, agents, dir: join(root, "fetch"), settings: () => config, chats: { tools: () => "http://nowhere.invalid/", open: model.open, env: {} }, sort: o.sort, readable: l => l.filter(isFolder), clock: () => clock.now, briefEveryMs: o.briefEveryMs ?? 1, home });

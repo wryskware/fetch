@@ -5,6 +5,7 @@ import { open } from "node:fs/promises";
 import { join } from "node:path";
 import { serveTools } from "./assistant/mcp";
 import { Another, CHANGES } from "./belongs";
+import type { Changes } from "./changes";
 import type { Fetch, Part } from "./fetch";
 import { fileResponse } from "./files";
 import { Page } from "./page";
@@ -13,9 +14,12 @@ import { EFFORTS, MODELS, type ModelChoice, type Settings } from "./settings";
 import type { Updates } from "./updates";
 
 const WEB = join(import.meta.dir, "..", "web");
+const POLICY = "default-src 'self'; img-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
+/** Adobe's own addresses, for a page that has its fonts from there. The second counts the uses, which its terms ask for. */
+const WITH_FONTS = `${POLICY}; style-src 'self' https://use.typekit.net https://p.typekit.net; font-src 'self' https://use.typekit.net`;
 const headers = {
   "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "Cross-Origin-Resource-Policy": "same-origin",
-  "Content-Security-Policy": "default-src 'self'; img-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+  "Content-Security-Policy": POLICY,
 };
 const MB = 1024 * 1024, MAX_PICTURE = 40 * MB;
 /** What a message may weigh, what a pasted picture may, and how many go with one message. */
@@ -58,6 +62,8 @@ export interface PageOptions {
   updates?: Pick<Updates, "state" | "restart">;
   /** What else the user should know is not working, "" when all is well. */
   notice?: () => string;
+  /** What is new in this version, for whoever has not seen it. */
+  changes?: Pick<Changes, "all" | "fresh" | "saw">;
 }
 
 export function serve(fetch: Fetch, o: PageOptions) {
@@ -92,7 +98,7 @@ export function serve(fetch: Fetch, o: PageOptions) {
 
   // ---- what is pushed ----
 
-  const own = () => ({ mode: o.mode, update: o.updates?.state(), assistant: o.assistant.now(), models: Object.values(MODELS), efforts: EFFORTS, notice: o.notice?.() ?? "" });
+  const own = () => ({ mode: o.mode, update: o.updates?.state(), assistant: o.assistant.now(), models: Object.values(MODELS), efforts: EFFORTS, notice: o.notice?.() ?? "", changes: o.changes?.fresh() ?? [] });
   const parts: Record<Part | "own", () => unknown> = { own, kept: () => page.kept(), live: () => page.live(), doing: () => fetch.underWay() };
   /** The open pages that call the user for questions themselves, by their connection. A page that is gone has none. */
   const calling = new Set<string>(), streams = new Set<string>();
@@ -145,7 +151,8 @@ export function serve(fetch: Fetch, o: PageOptions) {
       if (!(req.headers.get("cookie") ?? "").split(/;\s*/).includes(`${cookie()}=${o.key}`)) return new Response("Open Fetch with the address it printed when it started.", { status: 403, headers });
 
       if (req.method === "GET") {
-        const file = files.get(url.pathname);
+        const file = files.get(url.pathname), project = file === front ? fetch.o.settings().adobeFonts : "";
+        if (project) return new Response(front.body.toString().replace('name="fonts" content=""', `name="fonts" content="${project}"`), { headers: { ...headers, "Content-Security-Policy": WITH_FONTS, "Content-Type": front.type } });
         if (file) return new Response(file.body, { headers: { ...headers, "Content-Type": file.type } });
         if (url.pathname.startsWith("/picture/")) return picture(page.pictures.get(url.pathname.split("/")[2]!));
         if (url.pathname.startsWith("/file/")) return fileResponse(req, page.fileAt(url.pathname.slice(6)), headers);
@@ -156,6 +163,7 @@ export function serve(fetch: Fetch, o: PageOptions) {
         if (url.pathname === "/day") return json(page.day());
         if (url.pathname === "/tidy") return json(await fetch.tidy.look());
         if (url.pathname === "/folders") try { return json(fetch.belongs.look(url.searchParams.get("project") ?? "")); } catch (e) { return json({ error: (e as Error).message }, 404); }
+        if (url.pathname === "/changes") return json(o.changes?.all ?? []);
         if (url.pathname === "/settings" && o.settings) return json(o.settings.state());
         if (url.pathname === "/events") return events(req);
         return json(null, 404);
@@ -210,6 +218,7 @@ export function serve(fetch: Fetch, o: PageOptions) {
             fetch.changed();
             return json({ ok: true, now: o.settings.state() });
           }
+          case "/changes": o.changes?.saw(list(b?.titles, "string")); fetch.changed(); break;
           case "/restart":
             if (!o.updates) return json({ error: "The demo doesn't restart. Close it and start it again." }, 409);
             void o.updates.restart().catch(() => {}); // The page is told how it goes with everything else.

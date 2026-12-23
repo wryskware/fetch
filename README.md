@@ -70,6 +70,7 @@ Agents started after that have the tools. For Codex, `fetch mcp` serves the same
 | `agents` | what a new agent can run on; `for` says what each is good for, and Fetch chooses by it |
 | `default` | the one used when nothing else fits better |
 | `folders` | your own names for folders. Work can start in any other one too |
+| `adobeFonts` | the id of an Adobe Fonts project of yours with Hobeaux and Aglet Sans, the fonts Fetch is drawn for. Left out, it uses your computer's, and asks Adobe for nothing |
 | `relay` | the address of a relay for web chats, if you run one |
 
 What Fetch keeps is one database, `~/.local/state/fetch/fetch.db`, with the pictures beside it. `FETCH_CONFIG` and `FETCH_STATE` name other places.

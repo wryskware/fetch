@@ -10,6 +10,10 @@ import { folders } from "./folders.js";
 import { modelName, settings } from "./settings.js";
 import { aboutOf, gather, hue, views, WARM } from "./threads.js";
 import { clearing } from "./tidy.js";
+import { drawChanges } from "./changes.js";
+import { fonts } from "./fonts.js";
+
+fonts(document.querySelector('meta[name="fonts"]').content);
 import { viewer } from "./viewer.js";
 
 const $ = id => document.getElementById(id);
@@ -72,6 +76,7 @@ function followUpdate(first) {
     if (renewing) return location.reload();
   } else if (renewing && u.failed) renewing = false;
 }
+const drawNews = () => drawChanges($("changes"), view?.changes ?? [], titles => { post("/changes", { titles }); $("input").focus(); });
 function drawUpdate() {
   const u = view?.update, busy = renewing || !!u?.restarting, old = !!u && (u.ready || u.build !== BUILD), key = u && u.build + u.ready + u.failed;
   const on = !!u && (busy || ((old || !!u.failed) && dismissed !== key));
@@ -883,7 +888,7 @@ function draw() {
   const n = view.queue.length + view.holds.length;
   document.title = `${n ? `(${n}) ` : ""}${open ? `${titleOf(open)} · ` : ""}Fetch`;
   day = gather(dayLines, known);
-  drawViews(); drawTopics(); drawTopic(); drawTable(); drawTalk(); drawInput(); drawBusy(); drawUpdate();
+  drawViews(); drawTopics(); drawTopic(); drawTable(); drawTalk(); drawInput(); drawBusy(); drawUpdate(); drawNews();
   loadDay();
   if (open && loadedFor !== state(open)) coming = loadTopic();
 }

@@ -11,7 +11,7 @@ beforeEach(() => { home = tempHome(); path = join(home, "own", "config.json"); e
 afterEach(cleanUp);
 
 const { opus, sonnet, haiku } = MODELS;
-const base = (): Config => ({ assistant: { model: opus, effort: "medium" }, agents: [{ name: "Plain", agent: "claude", model: opus, effort: "high", for: "ordinary work" }], default: "Plain", folders: { lake: "/w/lake" }, relay: "" });
+const base = (): Config => ({ assistant: { model: opus, effort: "medium" }, agents: [{ name: "Plain", agent: "claude", model: opus, effort: "high", for: "ordinary work" }], default: "Plain", folders: { lake: "/w/lake" }, relay: "", adobeFonts: "" });
 /** With settings this program does not know, at three depths. */
 const rich = () => ({ colour: { page: "blue" }, ...base(), assistant: { ...base().assistant, budget: 3 }, reader: { model: haiku, effort: "low" }, agents: base().agents.map(a => ({ ...a, since: 2026 })), folders: { lake: "~/lake" } });
 const read = () => readFileSync(path, "utf8");

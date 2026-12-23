@@ -87,6 +87,9 @@ for some days, and one press clears them: the topic leaves the sidebar and its a
 Fetch doesn't know in it stays. The page names the version of the file it changes. When the file is another one by then, nothing is saved and the page shows how it is now. A broken file is shown with its reason and is mended by hand.
 The relay is only shown, and of its token only whether there is one.
 
+**The fonts are Hobeaux for titles and Aglet Sans for text, where the settings name an Adobe Fonts project** (`web/fonts.js`), as on the website. Adobe allows them only from its own address and for whoever holds the project, so they are not in the repository, and an install without the setting asks Adobe for nothing: its
+page doesn't even allow it. They are loaded by a script after the page and used only once all are there, so Fetch opens as fast and reads the same when Adobe can't be reached.
+
 ## Alerts
 
 Notifications and sounds are off until switched on. What to call for is worked out in the page from two states that follow each other (`web/alerts.js`, rules only); `web/alarm.js` does it.
@@ -119,3 +122,7 @@ another origin, no cookie, and reaches no server, Fetch included. Source code co
 `fetch --live --check`, which loads everything and stops before anything is opened; then it waits for turns and answers that are under way; then the new program takes the old one's place, in the same process and
 terminal. Nothing watches over the first from outside, so nothing else has to be kept up to date.
 The first push to a page has the version at its top, where every version of the page looks: one left open over a change then loads itself anew, whatever else in the pushes is different.
+
+**After an update the page says what is new** (`src/changes.ts`, `web/changes.js`): the lines of `CHANGES.md` the user has not seen, above the chat, until "Got it". They are written for whoever uses Fetch; commits are for whoever works on it. What was
+seen is kept by title in Fetch's database, so it is put away in every browser at once, and lines of several updates come together. The list takes neither the keyboard nor a card's place. A first start tells nothing, since then all is new. The file is no part of what makes a new
+version: a line added alone waits for the next one. Settings has the whole list.

@@ -23,6 +23,8 @@ export interface Config {
   folders: Record<string, string>;
   /** Where web chats leave what they send, "" for nowhere. Its token is in the file `relay-token` beside the settings. */
   relay: string;
+  /** The Adobe Fonts project that has the page's own fonts, "" for none. */
+  adobeFonts: string;
 }
 
 export const MODELS = { sonnet: "claude-sonnet-5-6", opus: "claude-opus-5-6", haiku: "claude-haiku-5-5", fable: "claude-fable-5-2" };
@@ -39,6 +41,9 @@ const FIRST = {
 
 /** Models and efforts go on a command line. */
 const word = (v: unknown): v is string => typeof v === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(v);
+
+/** It becomes part of an address and of the page. */
+const project = (v: unknown): v is string => typeof v === "string" && /^[a-z0-9]{4,16}$/.test(v);
 
 /** "sonnet high", "sonnet" or "high": what is left out stays as it is. */
 export function modelChoice(args: string, now: ModelChoice): ModelChoice {
@@ -81,18 +86,20 @@ export function parseSettings(text: string, home = process.env.HOME || homedir()
     folders[name] = normalize(full).replace(/(.)\/$/, "$1");
   }
   if (v.relay !== undefined && typeof v.relay !== "string") throw Error("relay is the address web chats post to");
-  return { assistant: claude("assistant"), ...(v.reader && { reader: claude("reader") }), agents, default: usual, folders, relay: v.relay ?? "" };
+  if (v.adobeFonts !== undefined && v.adobeFonts !== "" && !project(v.adobeFonts)) throw Error("adobeFonts is the id of an Adobe Fonts project, such as abc1def");
+  return { assistant: claude("assistant"), ...(v.reader && { reader: claude("reader") }), agents, default: usual, folders, relay: v.relay ?? "", adobeFonts: v.adobeFonts ?? "" };
 }
 
 /** The file as the page shows it, or why it can't be read. */
-export type SettingsState = { /** Where it is. */ file: string; /** Names what is in it now. */ mark: string; broken: string } & Partial<{ assistant: ModelChoice; reader: ModelChoice | null; agents: Runner[]; default: string; folders: { name: string; path: string }[]; relay: string; token: boolean; models: string[]; efforts: string[] }>;
+export type SettingsState = { /** Where it is. */ file: string; /** Names what is in it now. */ mark: string; broken: string } & Partial<{ assistant: ModelChoice; reader: ModelChoice | null; agents: Runner[]; default: string; folders: { name: string; path: string }[]; relay: string; adobeFonts: string; token: boolean; models: string[]; efforts: string[] }>;
 const markOf = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 16);
 
 /** What is in the file after one change made on the page. Only what the change names differs, and nothing is checked here that `parseSettings` checks:
  * - assistant, reader: `model` and `effort`; the reader without a model runs on the assistant's.
  * - agent: `was` is the name it had, "" for a new one; with `usual` it becomes the usual one.
  * - folder: the same with `name` and `path`.
- * - drop-agent, drop-folder: `name`. */
+ * - drop-agent, drop-folder: `name`.
+ * - fonts: `project`, its id or what Adobe gives to paste, "" for none. */
 export function edited(file: any, c: Record<string, unknown>): object {
   const s = (k: string) => (typeof c[k] === "string" ? (c[k] as string).trim() : ""), name = s("name"), was = s("was"), nameOf = (a: any) => String(a?.name ?? "").trim();
   const agents = (Array.isArray(file.agents) ? file.agents : []) as any[], usual = file.default ?? nameOf(agents[0]), folders = Object.entries(file.folders ?? {}), gone = (what: string) => Error(`There is no ${what} called “${was || name}” any more.`);
@@ -120,6 +127,12 @@ export function edited(file: any, c: Record<string, unknown>): object {
     case "drop-folder":
       if (!folders.some(([n]) => n === name)) throw gone("folder");
       return { ...file, folders: Object.fromEntries(folders.filter(([n]) => n !== name)) };
+  }
+  if (c.do === "fonts") {
+    if (typeof c.project !== "string") throw Error("Fetch doesn't know that setting.");
+    const { adobeFonts: _, ...rest } = file, said = s("project"), id = /(?:^|\/\/|["'\s])use\.typekit\.net\/([a-z0-9]+)\.(?:css|js)/.exec(said)?.[1] ?? said;
+    if (id && !project(id)) throw Error("That is no Adobe Fonts project. Paste its id, or the line Adobe gives you for it.");
+    return id ? { ...file, adobeFonts: id } : rest;
   }
   throw Error("Fetch doesn't know that setting.");
 }
@@ -161,7 +174,7 @@ export class Settings {
     const file = shortPath(this.path, homeOf(process.env));
     try {
       const text = readFileSync(this.path, "utf8"), c = parseSettings(text), folders = Object.entries(JSON.parse(text).folders ?? {}) as [string, string][];
-      return { file, mark: markOf(text), broken: "", assistant: c.assistant, reader: c.reader ?? null, agents: c.agents, default: c.default, folders: folders.map(([name, path]) => ({ name, path })), relay: c.relay, token: !!this.relayToken(), models: Object.values(MODELS), efforts: EFFORTS };
+      return { file, mark: markOf(text), broken: "", assistant: c.assistant, reader: c.reader ?? null, agents: c.agents, default: c.default, folders: folders.map(([name, path]) => ({ name, path })), relay: c.relay, adobeFonts: c.adobeFonts, token: !!this.relayToken(), models: Object.values(MODELS), efforts: EFFORTS };
     } catch (e) { return { file, mark: "", broken: (e as Error).message }; }
   }
 

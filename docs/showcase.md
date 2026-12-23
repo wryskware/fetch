@@ -87,6 +87,7 @@ Smaller, for those who read on.
 | Restart an agent on the newest tools, its conversation kept | today | the menu | `src/restarts.ts` |
 | Arrange it: drag, star, rename, join projects | today | a film of 5 seconds | `web/drag.js`, `src/belongs.ts` |
 | A new version is tried before it takes over; agents keep running | today | none needed | `src/updates.ts` |
+| After an update it says what is new, once | today | none needed | `CHANGES.md`, `src/changes.ts` |
 | Your computer only: an address with a key, one database in a folder of yours | today | none needed | `src/server.ts`, `src/store` |
 
 "Your computer only" is about the page and what Fetch keeps. What you say does go to the model's maker, as with any agent. Say so wherever the first is said.
