@@ -1,0 +1,7 @@
+# Lore repo-side configuration. Committed; follows the repo.
+[authority]
+profile = "lore-v1"
+behavior = "annotate"
+
+[project]
+name = "fetch"

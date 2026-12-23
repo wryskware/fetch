@@ -1,0 +1,5 @@
+# Not written here, or nothing to read.
+web/marked.js
+bun.lock
+*.png
+.tmp/

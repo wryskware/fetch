@@ -1,0 +1,10 @@
+{
+  "name": "fetch-assistant",
+  "version": "0.0.1",
+  "description": "One assistant to talk to; it puts agents to work and brings you what only you can decide",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "scripts": { "test": "bun test src", "check": "tsc --noEmit", "demo": "bun src/main.ts --demo --open", "live": "bun src/main.ts --live --open" },
+  "devDependencies": { "@types/bun": "^1.4.5", "typescript": "^7.0.2" }
+}

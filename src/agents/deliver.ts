@@ -1,0 +1,120 @@
+//! Words on their way to agents: whom each goes to, in what order, and what happens when it can't be sent now.
+import type { Store } from "../store/store";
+import type { Agent, Delivery, Id } from "../store/types";
+import { Claims } from "./claim";
+import { listing, seats, troubleOf, type Clock, type Corgi, type Seat } from "./corgi";
+import type { Opener } from "./open";
+import type { Phrase } from "./types";
+
+/** With the pauses below, about ten minutes. */
+const TRIES = 15;
+const pause = (tries: number) => Math.min(60, 2 ** tries) * 1000;
+
+export interface PostOptions { store: Store; corgi: Corgi; clock: Clock; opener: Opener; claims: Claims; phrase: Phrase; skip: (pane: number, folder: string) => boolean }
+/** Who gets it: a session that is there, one to pick up, nobody yet, or nobody at all. */
+type To = { seat: Seat } | { gone: Agent } | { later: string; agent: Id } | { never: string };
+
+export class Post {
+  private running: Promise<void> | null = null;
+  private again = false;
+  private closed = false;
+  private next: (() => void) | null = null;
+  constructor(private readonly o: PostOptions) {}
+
+  deliver(): Promise<void> {
+    this.again = true;
+    return this.running ??= (async () => {
+      try { while (this.again && !this.closed) { this.again = false; await this.round(); } } finally { this.running = null; }
+    })();
+  }
+
+  private async round() {
+    const { store, claims } = this.o;
+    this.next?.();
+    this.next = null;
+    claims.bury();
+    const now = store.clock(), due = (d: Delivery) => (d.tries ? d.changed + pause(d.tries) : 0), waiting = store.waiting(), behind = new Set<string>();
+    // Cheap first: what is not due, or stands behind such a one, needs no look at Corgi.
+    const ready = waiting.filter(d => { const line = `${d.agent} ${d.topic}`; if (due(d) > now) behind.add(line); return !behind.has(line); });
+    if (ready.length) {
+      const read = await listing(this.o.corgi);
+      if (this.closed) return;
+      // With Corgi away all of them wait together, and so give up together.
+      if (!read.ok) for (const d of waiting) { if (due(d) <= now) this.later(d, read.why); }
+      else {
+        const here = seats(read.list, this.o.skip), held = new Set<Id>();
+        for (const d of waiting) {
+          const to = this.whom(d, here), agent = "seat" in to ? to.seat.id : "gone" in to ? to.gone.id : "later" in to ? to.agent : "";
+          if (agent && held.has(agent)) continue;
+          if (due(d) > now || (await this.one(d, to, read.list)) === "held") held.add(agent);
+          if (this.closed) return;
+        }
+      }
+    }
+    const left = store.waiting();
+    // One that was never tried stands behind another, or is somebody else's at the moment.
+    if (left.length) this.wake(Math.max(1000, Math.min(...left.map(d => due(d) || store.clock() + 5000)) - store.clock()));
+  }
+  private wake(ms: number) {
+    if (!this.closed) this.next = this.o.clock.after(ms, () => { this.deliver().catch(e => { console.error(e); this.wake(5000); }); });
+  }
+
+  private whom(d: Delivery, here: Map<Id, Seat>): To {
+    const { store, claims } = this.o, own = here.get(d.agent);
+    if (own) return { seat: own };
+    if (d.agent && claims.opening(d.agent) === "coming") return { later: "its session is being picked up again", agent: d.agent };
+    const on = store.agentsOn(d.topic).reverse(), awake = on.find(a => here.get(a.id)?.asleep === false);
+    if (awake) return { seat: here.get(awake.id)! };
+    // The one that knows what the words are about comes before another that sleeps.
+    const meant = d.agent ? store.agent(d.agent) : null, asleep = on.find(a => here.has(a.id));
+    if (meant) return { gone: meant };
+    if (asleep) return { seat: here.get(asleep.id)! };
+    if (on[0]) return claims.opening(on[0].id) === "coming" ? { later: "its session is being picked up again", agent: on[0].id } : { gone: on[0] };
+    const start = claims.opening(`topic ${d.topic}`);
+    if (start === "coming") return { later: "the agent for it is still starting", agent: `topic ${d.topic}` };
+    return { never: start === "late" ? "the agent that was started for it never showed up" : "no agent has worked on this topic yet" };
+  }
+
+  /** held: later words to the same agent have to wait. */
+  private async one(d: Delivery, to: To, list: Parameters<Opener["resume"]>[1]): Promise<"held" | "over"> {
+    const { store, claims, corgi } = this.o;
+    if ("never" in to) return this.never(d, to.never);
+    if ("later" in to) return this.later(d, to.later);
+    if ("gone" in to) {
+      const { gone } = to;
+      if (claims.opening(gone.id) === "late") { claims.opened(gone.id); return this.never(d, "its session was opened again in a new tab, but did not come up there"); }
+      if (!claims.open(gone.id)) return "held";
+      const r = await this.o.opener.resume(gone, list);
+      if (r.ok || r.kind === "unknown") return this.later(d, "its session is being picked up again");
+      claims.opened(gone.id);
+      return r.kind === "passing" ? this.later(d, r.why) : this.never(d, r.why);
+    }
+    const { seat } = to;
+    claims.opened(seat.id);
+    if (seat.asleep) return this.later(d, troubleOf(await corgi(["pane", "wake", String(seat.pane)]))?.why ?? "it is being woken up");
+    // Not told apart by Corgi: just started, and a program that reports nothing. Neither can be sure to take words.
+    if (seat.state === "initializing" || seat.state === "unknown") return this.later(d, "it is still starting");
+    const mine = claims.take(d.id, seat.id);
+    if (mine !== "mine") return mine === "held" ? "held" : "over";
+    const words = this.o.phrase(d, store.agent(seat.id)?.tools ?? "");
+    // By its session and not by its pane: a pane's number can have gone to another agent since the list was read.
+    const bad = troubleOf(await corgi(["message", seat.id, "--stdin"], words));
+    let after: "held" | "over" = "over";
+    if (!bad) store.mark(d.id, "sent", "", seat.id);
+    else if (bad.kind === "passing") after = this.later(d, bad.why);
+    else this.never(d, bad.kind === "unknown" ? `${bad.why}. It may have arrived: look in its session before you send it again` : bad.why);
+    // Not when marking failed: then the claim is what keeps it from being sent twice.
+    claims.drop(d.id);
+    return after;
+  }
+
+  private never(d: Delivery, why: string): "over" { this.o.store.mark(d.id, "failed", why); return "over"; }
+  private later(d: Delivery, why: string): "held" | "over" {
+    if (d.tries + 1 >= TRIES) return this.never(d, `${why}. It was tried for ten minutes`);
+    // Another program may have sent it since this round began.
+    if (this.o.store.delivery(d.id)?.state === "waiting") this.o.store.mark(d.id, "waiting", why);
+    return "held";
+  }
+
+  close() { this.closed = true; this.next?.(); }
+}

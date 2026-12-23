@@ -1,0 +1,6 @@
+{
+  "name": "fetch",
+  "version": "0.1.0",
+  "description": "Gives Claude threads tools to ask, tell and answer the user through Fetch, the user's assistant, and reminds a thread once when its turn ends with an answer still owed.",
+  "author": { "name": "Wrysk" }
+}

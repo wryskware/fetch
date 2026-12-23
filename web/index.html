@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="build" content="">
+<title>Fetch</title>
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="style.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<aside id="side" aria-label="Topics">
+  <header><h1>Fetch</h1><button id="model" title="What Fetch itself thinks with"></button><button id="agents" hidden></button><span id="mode"></span></header>
+  <div id="topics"></div>
+  <footer><button id="tidy">Clear up</button></footer>
+</aside>
+<main>
+  <div id="update" role="status" hidden></div>
+  <header id="head"><div><button id="menu" aria-label="Show topics" aria-expanded="false">Topics</button><h2 id="title"></h2><button id="star" class="star" hidden></button><button id="more" class="quiet" aria-controls="topic" aria-expanded="false" hidden>About</button></div><div id="views" role="group" aria-label="How the chat is drawn"></div><dl id="topic" hidden></dl></header>
+  <div id="scroll" tabindex="-1"><button id="earlier" class="quiet" hidden>Earlier messages</button><div id="talk" role="log" aria-label="Conversation"></div></div>
+  <div id="dock">
+    <p id="busy" role="status"></p>
+    <section id="table" aria-label="Waiting on you" hidden><i></i><i></i><i></i><div id="face"></div></section>
+    <section id="command" aria-label="Fetch's own model" hidden></section>
+    <form id="form">
+      <p id="to" hidden></p>
+      <div id="attached" hidden></div>
+      <textarea id="input" rows="1" aria-label="Message" autofocus></textarea>
+      <button id="send" type="submit">Send</button>
+    </form>
+    <p id="hint"></p>
+  </div>
+</main>
+<div id="panel" hidden></div>
+<dialog id="clear" aria-label="Clear up"></dialog>
+<dialog id="viewer" aria-label="Picture"><img id="shown" alt=""><p id="caption"></p></dialog>
+</body>
+</html>

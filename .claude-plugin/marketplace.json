@@ -1,0 +1,6 @@
+{
+  "name": "fetch",
+  "description": "The Claude Code mod for Fetch: how an agent asks, tells and answers the user through their assistant",
+  "owner": { "name": "Wrysk" },
+  "plugins": [{ "name": "fetch", "source": "./mod" }]
+}
