@@ -152,6 +152,7 @@ export const RULES: { file: string; name: string; mark: string; word: Word }[] =
  * a word here. That one and those below it, `lines` in all, were gone through when the panels caught up: a new line stands above them. */
 export const KNOWN = { title: "More ways into planning", lines: 47 };
 export const NEWS: Record<string, Word> = {
+  "No more “Settled” piling up on an iPhone": not("it is about the phone"),
   "Reports say how it works": not("it is in what agents are told; the report comes to the panels as any other"),
   "Questions stand in the talk": INLINE,
   "You talk to it, so it looks like it": lacks("the words of whom one talks to stand as plain text, without a line, a dot or a name"),

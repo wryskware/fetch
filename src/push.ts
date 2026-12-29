@@ -13,7 +13,7 @@ export interface Choices { questions: boolean; work: boolean; briefs: boolean; /
 /** One browser that wants to be called. `device` is whom it was signed in as, at `address`; "here" is this computer. */
 interface Phone { device: string; address: string; endpoint: string; p256dh: string; auth: string; choices: Choices; trouble: string; /** Its program can take notifications away. */ clears?: boolean }
 /** A notification a phone was sent, by its number, with what it was for and the last sign that somebody was at a page by then. */
-interface Shown { n: string; what: Pick<Call, "id" | "kind" | "chat">[]; sign: number; /** The run of Fetch it was sent in: each counts the signs anew. */ run: string; at: number }
+interface Shown { n: string; what: Pick<Call, "id" | "kind" | "chat">[]; sign: number; /** The run of Fetch it was sent in: each counts the signs anew. */ run: string; at: number; /** It only told of what was settled, and stays because Apple's browsers don't close it. */ clear?: boolean }
 /** What the page shows, as far as calls go. */
 interface View { topics: { id: string; title: string }[]; queue?: { id: string }[]; reports?: { id: string }[] }
 const { callers, placeOf, pressing, seenIn, standing, wanted, wording } = alerts as {
@@ -91,6 +91,8 @@ export interface PushOptions {
   patience?: number;
   /** How long after something was settled a phone is told to take it away. By then a page on the phone itself has done so. */
   settle?: number;
+  /** How old a notification has to be before Apple's browsers are asked to close it. They refuse in the first 30 seconds after it arrived. */
+  young?: number;
   again?: number[];
 }
 interface Waiting { x: Call; sign: number; held: boolean; due: number }
@@ -221,16 +223,43 @@ export class Push {
   }
   /** Somebody was at a page, which is all it takes for a brief. */
   looked(): void { if (this.used) this.#settle(); }
-  #settling = false;
-  /** Has the phones take away what was settled. Whatever is settled close together goes with one call. */
+  /** Those of them that the phone closes when it is told now. */
+  #ripe(p: Phone, by = Date.now()): string[] {
+    const shown = this.#shown(p.endpoint), done = this.#done(p.endpoint);
+    return serviceOf(p.endpoint) !== "Apple" ? done : done.filter(n => shown.find(s => s.n === n)!.at <= by - this.#young);
+  }
+  get #young() { return this.o.young ?? 60_000; }
+  /** When each phone is to be told, by its address. One that has to wait holds up no other, and a call that failed is not tried again by itself. */
+  #settling = new Map<string, number>();
+  /** Has the phones take away what was settled. Whatever is settled close together goes with one call.
+   *
+   * A call has to show something, or the browser takes the page's leave away. Elsewhere the program closes that line again; Apple's browsers refuse that, so there it
+   * stays until the next call or until Fetch is opened. So it is sent only when it takes away more than it leaves, which are two, an earlier such line included. */
   #settle() {
-    const which = () => this.#phones().filter(p => p.clears && p.choices.clear !== false && this.#done(p.endpoint).length);
-    if (this.#settling || !which().length) return;
-    this.#settling = true;
-    this.#later(this.o.settle ?? 8000, () => {
-      this.#settling = false;
-      for (const p of which()) void this.#send(p, { title: "Settled", body: "Nothing to do here. This goes away by itself.", place: { chat: "", id: "" }, what: [], n: number(), clear: true }, false);
-    });
+    const stays = (p: Phone) => serviceOf(p.endpoint) === "Apple", real = (p: Phone, l: string[]) => this.#shown(p.endpoint).filter(s => l.includes(s.n) && !s.clear).length;
+    const enough = (p: Phone, l: string[]) => real(p, l) > 0 && l.length >= (stays(p) ? 2 : 1);
+    const which = () => this.#phones().filter(p => p.clears && p.choices.clear !== false && enough(p, this.#done(p.endpoint)));
+    for (const p of which()) {
+      // When there are enough, but some are too young, it is told once they aren't.
+      const now = Date.now(), ages = this.#shown(p.endpoint).filter(s => this.#done(p.endpoint).includes(s.n)).map(s => s.at + this.#young - now).sort((a, b) => a - b);
+      const wait = enough(p, this.#ripe(p)) || !stays(p) ? 0 : ages.find(ms => ms > 0 && enough(p, this.#ripe(p, now + ms))) ?? 0;
+      const due = now + Math.max(this.o.settle ?? 8000, wait), was = this.#settling.get(p.endpoint);
+      if (was && was <= due) continue;
+      this.#settling.set(p.endpoint, due);
+      this.#later(due - now, () => {
+        if (this.#settling.get(p.endpoint) !== due) return;
+        this.#settling.delete(p.endpoint);
+        const at = which().find(x => x.endpoint === p.endpoint);
+        if (!at) return;
+        const ripe = this.#ripe(at);
+        if (enough(at, ripe)) void this.#clear(at, real(at, ripe), stays(at)); else this.#settle();
+      });
+    }
+  }
+  async #clear(p: Phone, many: number, stays: boolean) {
+    const n = number(), sign = this.o.signs();
+    const why = await this.#send(p, { title: stays ? `${many} settled` : "Settled", body: stays ? "Nothing to do here. This goes with the next one, or when you open Fetch." : "Nothing to do here. This goes away by itself.", place: { chat: "", id: "" }, what: [], n, clear: true, ...(stays && { stays }) }, false);
+    if (why === "" && stays) this.#show(p.endpoint, [...this.#shown(p.endpoint), { n, what: [], sign, run: this.#run, at: Date.now(), clear: true }]);
   }
 
   /** A question that was settled needs no call any more, nor does a report that was read. */
@@ -246,9 +275,9 @@ export class Push {
   }
 
   /** Gives why it didn't go, "" when it did, and null when it is worth another try. */
-  async #send(p: Phone, say: { title: string; body: string; place: object; what: object[]; n: string; clear?: boolean }, presses: boolean, more = false): Promise<string | null> {
+  async #send(p: Phone, say: { title: string; body: string; place: object; what: object[]; n: string; clear?: boolean; stays?: boolean }, presses: boolean, more = false): Promise<string | null> {
     const service = serviceOf(p.endpoint), { origin } = new URL(p.endpoint);
-    const over = this.#done(p.endpoint), whole = over.length ? { ...say, over } : say;
+    const over = this.#ripe(p), whole = over.length ? { ...say, over } : say;
     let words = JSON.stringify(whole), why = "", gone = false;
     for (let n = say.body.length; Buffer.byteLength(words) > SIZE - 1; n = Math.floor(n * .8)) words = JSON.stringify({ ...whole, title: say.title.slice(0, 200), body: `${say.body.slice(0, n).toWellFormed()}…` });
     try {

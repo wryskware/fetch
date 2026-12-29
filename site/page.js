@@ -54,16 +54,16 @@ let first = true;
 
 // ---- from Fetch's topics to the same agents in Corgi ----
 
-const both = $("both"), left = both.querySelector("img"), right = $("corgi"), COLOURS = { "Night sky": "#ffb454", Saves: "#ff8fdc", "Bigger sea": "#8a7dff", Boats: "#5aa9ff", Fish: "#ff4fd8" };
-/** Where each topic stands in the picture, from its top, as a part of its height. `shoot.ts` writes it there. */
-const topics = new Map(JSON.parse(left.dataset.rows ?? "[]")), agents = JSON.parse(right.dataset.rows);
+const both = $("both"), left = both.querySelector("img"), right = $("corgi");
+/** Where each topic stands in the picture, from its top, as a part of its height, and its colour. `shoot.ts` writes it there. */
+const topics = new Map(JSON.parse(left.dataset.rows ?? "[]").map(([name, at, colour]) => [name, { at, colour }])), agents = JSON.parse(right.dataset.rows);
 function tie() {
   $("ties")?.remove();
   if (!wide.matches) return;
   const o = both.getBoundingClientRect(), l = left.getBoundingClientRect(), r = right.getBoundingClientRect(), ties = make("svg", { id: "ties", width: 1, height: 1, "aria-hidden": true });
   for (const [topic, at] of agents) {
     if (!topics.has(topic)) continue;
-    const x1 = l.right - o.left, y1 = l.top - o.top + l.height * topics.get(topic), x2 = r.left - o.left + r.width * .008, y2 = r.top - o.top + r.height * at, half = (x2 - x1) / 2, c = COLOURS[topic];
+    const x1 = l.right - o.left, y1 = l.top - o.top + l.height * topics.get(topic).at, x2 = r.left - o.left + r.width * .008, y2 = r.top - o.top + r.height * at, half = (x2 - x1) / 2, c = topics.get(topic).colour;
     ties.append(make("path", { d: `M${x1} ${y1} C${x1 + half} ${y1} ${x2 - half} ${y2} ${x2} ${y2}`, stroke: c }), make("circle", { cx: x1, cy: y1, r: 5, fill: c }), make("circle", { cx: x2, cy: y2, r: 4, fill: c }));
   }
   both.append(ties);

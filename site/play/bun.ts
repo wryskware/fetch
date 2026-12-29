@@ -12,6 +12,10 @@ export const constants = { O_RDONLY: 0, O_NONBLOCK: 0, COPYFILE_FICLONE: 0 };
 export const existsSync = (path: string) => files.has(path) || isDir(path);
 export const mkdirSync = () => undefined;
 export const chmodSync = () => {};
+export const accessSync = () => {};
+export const symlinkSync = () => {};
+export const readlinkSync = (path: string) => { throw none(path); };
+export const rmdirSync = () => {};
 export const realpathSync = (path: string) => path;
 export function writeFileSync(path: string, what: string | Uint8Array) { files.set(path, { bytes: new Uint8Array(typeof what === "string" ? enc.encode(what) : what), mtimeMs: Date.now() }); }
 export function readFileSync(path: string, how?: unknown): any { const { bytes } = at(path); return how ? dec.decode(bytes) : Buffer.from(bytes); }
@@ -19,8 +23,11 @@ export const renameSync = (from: string, to: string) => { files.set(to, at(from)
 export function statSync(path: string) {
   const f = files.get(path);
   if (!f && !isDir(path)) throw none(path);
-  return { isFile: () => !!f, isDirectory: () => !f, size: f?.bytes.length ?? 0, mtimeMs: f?.mtimeMs ?? 0, mtime: new Date(f?.mtimeMs ?? 0) };
+  return { isFile: () => !!f, isDirectory: () => !f, isSymbolicLink: () => false, mode: 0, size: f?.bytes.length ?? 0, mtimeMs: f?.mtimeMs ?? 0, mtime: new Date(f?.mtimeMs ?? 0) };
 }
+export const lstatSync = statSync;
+export const unlinkSync = (path: string) => { if (!files.delete(path)) throw none(path); };
+export const rmSync = (path: string) => { files.delete(path); };
 export const readdirSync = (path: string): string[] => { if (!isDir(path)) throw none(path); const p = path + "/"; return [...new Set([...files.keys()].filter(f => f.startsWith(p)).map(f => f.slice(p.length).split("/")[0]!))]; };
 // Nothing here follows a file while it is written.
 export const openSync = (path: string) => { throw none(path); };
@@ -31,6 +38,8 @@ export const mkdir = async () => undefined;
 export const readdir = async (path: string) => { throw none(path); };
 export const stat = async (path: string) => statSync(path);
 export const rename = async (from: string, to: string) => renameSync(from, to);
+export const chmod = async () => {};
+export const unlink = async (path: string) => unlinkSync(path);
 export const rm = async (path: string) => { files.delete(path); };
 export const copyFile = async (from: string, to: string) => { files.set(to, { ...at(from) }); };
 export const open = async (path: string) => { const { bytes } = at(path); return { chmod: async () => {}, stat: async () => statSync(path), readFile: async () => bytes, close: async () => {} }; };
@@ -78,6 +87,11 @@ export function createHash(_: string) {
   return sum;
 }
 export const randomUUID = () => crypto.randomUUID();
+export const randomBytes = (n: number) => Bytes.from(crypto.getRandomValues(new Uint8Array(n)));
+export const randomInt = (from: number, to: number) => from + Math.floor(Math.random() * (to - from));
+// Notifications to a phone are Fetch's on a computer. The page has nobody to send them to.
+const unsent = (): never => { throw Error("Nothing is sent from here."); };
+export const createECDH = unsent, createPrivateKey = unsent, createCipheriv = unsent, hkdfSync = unsent, sign = unsent;
 
 // ---- Bun and process ----
 

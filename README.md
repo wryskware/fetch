@@ -1,109 +1,111 @@
 # Fetch
 
-One assistant you talk to. It puts agents on the work, keeps track of it, and brings you only what you alone can decide.
+One assistant for all your coding agents. It puts them on the work, keeps them going, and brings you only what you alone can decide. **[See it, and try it in your browser](https://wryskware.dev/fetch/).**
 
-Your agents are sessions of Claude Code and Codex in [Corgi](https://github.com/tals/corgi), a terminal for them. Fetch sees what each one does, passes your words on, starts new ones, and collects what they ask
-and report. You talk to it on a page in your browser.
-
-![Fetch: the main chat with a question, and projects with their tasks and agents at the side](docs/pictures/main.png)
+![Fetch: a question about three night skies on a card, and at the side the projects with their topics, plans and agents](site/pictures/stage.webp)
 
 It is young, and made for one person's setup so far.
 
-## Try it
+## What it needs
+
+- [Bun](https://bun.sh). For the demo, nothing else.
+- [Corgi](https://corgi.computer), running. Fetch sees, starts, wakes and reaches agents only through it.
+- Claude Code, signed in. Codex agents work too.
+- Linux. A click on an agent chooses its pane in Corgi; on Hyprland it also brings the window to the front.
+
+## Try the demo
 
 ```sh
-bun install
-./fetch --demo --open     # a made-up world with a scripted assistant; nothing real is read, sent or started
-./fetch --live --open     # your own agents: what you say here sends and starts for real
+git clone https://github.com/wryskware/fetch && cd fetch && bun install
+./fetch --demo --open
 ```
 
-The demo needs [Bun](https://bun.sh) and nothing else. `--live` also needs [Corgi](https://corgi.computer) running, and Claude Code signed in: Fetch sees, starts, wakes and reaches agents only through Corgi, so without it nothing but the demo works. The page is served on this computer only, at an address with a key in it, until you [let your other devices in](#your-other-devices). Only one live Fetch runs
-at a time. Going to an agent's window works on Hyprland; elsewhere its pane is chosen and you change to the window yourself.
+A made-up game studio with a scripted assistant. Nothing real is read, sent or started.
 
-## What it is like
+## Run it with your own agents
 
-- **You say it, it happens.** "Get agents on the sky and the big world" starts both, on a model and in a folder Fetch picks. Each thing it did is a line in the conversation; one it started has a Stop beside it.
-- **It asks first** only when it isn't sure what you meant, or for money, anything public, or anything that can't be undone. Some limits hold whatever the model says, such as how many agents one message can start.
-- **A start that gets stuck comes to you.** When Claude Code first wants to know whether you trust a folder, the question is a card, and your yes there starts the agent. If an agent doesn't show up for any other reason, you hear of it after two minutes.
-- **Work doesn't stand still.** When a job in labd ends and its agent slept through it, Fetch wakes the agent and tells it. Agents can hand any other waiting to Fetch as well, always with a latest time. One that stops with work left,
-  and nothing that will move it on, is asked once to go on.
-- **A topic isn't a queue.** New work that can go on beside what an agent is busy with gets another agent on the same topic, as a copy that knows everything the first one does or as a fresh one. You see a line for it and can undo it. The first agent brings the work together.
-- **You see what is going on.** At the side are your projects, their topics, and under each topic its tasks and its agents: "3 of 7", what a running job has taken of its time, and what an agent is doing right now.
-  A click on an agent takes you to it. An orange number shows where something waits for you, an indigo one where there are reports to read.
-- **One thing asks at a time**, on the one warm-coloured card, with its pictures side by side. Others wait behind it; Alt+← and Alt+→ turn to them. Pick an answer or write your own, and it goes straight to the agent.
-  "Not now" snoozes a question until the morning, or until when you say, and then it is back by itself. A chip at the top right lists what is snoozed. "Maximize" fills the window with a card, for long texts and big pictures. "Minimize" only takes the cards out of the way for a moment,
-  and "Close" puts a question away for good. What you answered never comes back.
-- **Reports are cards as well**, in indigo and always under the questions. Enter puts one away and brings the next. You can reply to its agent right there, let Fetch start what it offers, or snooze it.
-- **Agents at hand.** A click on an agent goes to it in Corgi. A right-click restarts it, now or when it is done, with the tools and the version installed by then; its conversation stays.
-- **You arrange it.** Drag projects into your order, star what should stay on top, rename anything with a right-click, choose a project's folders there and join two projects, fold away the rest. A topic that reached its goal puts itself away after a few quiet days, with
-  its agent's tab in Corgi; "Archive" and "Clean up" do it at once. Write to one, and a new agent takes it up with a short summary.
-- **You never have to pick the chat.** Say it in the main chat, and it is filed under the topic it is about. Each topic also has a chat of its own, with everything said, reported and decided about it.
-- **Or talk to an agent yourself.** Switch a topic's chat from "Fetch" to "Its agent": your words go to it as you typed them, and its answer appears while it writes.
-- **The main chat shows its threads**, in four ways (Alt+1 to 4, or under "Settings"): strings from the topics at the side, one rope of topics, a map of the day, or only the messages.
-- **A brief when you sit down**, if there is news. A refresh isn't sitting down.
-- **Agents that ask without filing a question** are caught too: when one stops, a small separate step reads its last message.
-- **Films, sound and pictures from agents play right there**, on the question or in the chat. A film or sound that an agent only names in its text plays there too, below the text. Other files are links. A picture opens large, to zoom and to move.
-- **It can call you.** Switch on notifications and sounds under "Settings", and choose what for. They stay quiet while you look at the chat it is about, and Corgi doesn't ring for the same question. On a phone they also come while the page is closed: they pass through the service of the browser's maker, encrypted. An iPhone needs Fetch on its Home Screen for that.
-- **Paste or drop pictures** into the box. They go wherever the words go.
-- **`/model`** changes what Fetch itself thinks with, for example `/model sonnet high`. **`/restart`** starts it again; your agents keep running.
+1. Give Claude Code the mod, from this folder. With it, agents can ask you, report to you and show how far they are:
 
-![A topic's own chat, with its goal, its tasks and its agents](docs/pictures/topic.png)
-![The main chat as a rope of topics](docs/pictures/rope.png)
-![The main chat under a map of the day](docs/pictures/map.png)
+   ```sh
+   claude plugin marketplace add ./
+   claude plugin install fetch@fetch
+   ```
 
-## The mod for Claude Code
+2. Start Fetch, in a Corgi pane or any other terminal:
 
-It gives agents the tools to reach you: `ask_user`, `report_to_user`, `reply_on_card`, `cards`, `withdraw_card`, `topic`, `note` and `task`. It passes on the checklist a session keeps for itself, so you see how far it is,
-and reminds an agent once when it ends its turn with an answer to you still owed. From this folder:
+   ```sh
+   ./fetch --live --open
+   ```
 
-```sh
-claude plugin marketplace add ./
-claude plugin install fetch@fetch
-```
+3. Say what you want done. From here on it is real: Fetch starts agents and sends them your words.
 
-Agents started after that have the tools. For Codex, `fetch mcp` serves the same ones, and `fetch ask`, `report`, `reply`, `cards`, `withdraw`, `topic`, `note` and `task` do it from a shell; each has `--help`.
+Agents that ran before the mod was there get it with a right-click and "Restart". Codex gets the same tools from `./fetch mcp`, an MCP server, or from a shell: `./fetch ask`, `./fetch report` and the others, each with `--help`.
 
-A program that is no agent, such as a watcher that runs as a service, can report too. It says who it is in its environment; the topic's id is what the `topic` tool prints:
+Ctrl+C stops Fetch, and your agents keep running. Only one live Fetch runs at a time. `./fetch --live --quiet` only looks, and sends, starts and stops nothing.
 
-```sh
-FETCH_PROGRAM="Backup" FETCH_TOPIC=20270101-abcde fetch report --priority high "Last night's backup failed"
-```
+## Every day
 
-It can only report. What the user replies goes to the topic's agent.
-
-## Settings
-
-`~/.config/fetch/config.json`, written at the first live start. An edit counts from the next message. "Settings" on the page changes all but the relay.
-
-| Setting | What it is |
+| | |
 |---|---|
-| `assistant` | the Claude `model` and `effort` Fetch itself thinks with |
-| `reader` | the same for the step that sorts what agents write in their own sessions; left out, it is the assistant's |
-| `summary` | the same for the step that says what still matters in the earlier reports on a card; left out, it is Sonnet 5.6 at low effort, and `null` switches it off |
-| `agents` | what a new agent can run on; `for` says what each is good for, and Fetch chooses by it |
-| `default` | the one used when nothing else fits better |
-| `folders` | your own names for folders. Work can start in any other one too |
-| `copies` | where Fetch keeps its copies of the pictures, films and sounds agents show (`folder`; left out, its own) and for how many `days` after you read the report or settle the question; left out, 30, and `0` keeps them for good |
-| `adobeFonts` | the id of an Adobe Fonts project of yours with Hobeaux and Aglet Sans, the fonts Fetch is drawn for. Left out, it uses your computer's, and asks Adobe for nothing |
-| `address` | the https address where your other devices open Fetch, see below. Left out, it answers on this computer only |
-| `relay` | the address of a relay for web chats, if you run one |
+| **Answer a card** | its number and Enter, or your own words. Alt+← and Alt+→ turn to the others |
+| **Put it off** | "Not now" brings it back in the morning; the arrow beside it has other times |
+| **More or less room** | Alt+↑ makes the card larger, Alt+↓ smaller |
+| **Think first** | "New plan" under a project, or "Talk it over" on a card, opens a talk with a planner that builds nothing until you say so |
+| **Talk to an agent itself** | at the top of a topic's chat, switch from "Fetch" to "Its agent" |
+| **Everything else** | right-click a project, topic or agent: rename, archive, folders, restart. On a phone, press long |
+| **How the talk is drawn** | Alt+1 to Alt+4: strings, a rope, a map of the day, or plain |
+| **Commands** | `/model sonnet high` changes what Fetch itself thinks with. `/settings`, `/restart` |
 
-### Your other devices
+Money, anything public and anything that can't be undone wait for your yes. Whether something is one of these is the model's judgement; how many agents one message can start is a fixed limit.
 
-With [Tailscale](https://tailscale.com) on this computer and the others, and MagicDNS and HTTPS certificates switched on in its admin console:
+## On your phone and other computers
+
+With [Tailscale](https://tailscale.com) on all of them, and MagicDNS and HTTPS certificates switched on in its admin console:
 
 ```sh
 tailscale serve --bg 4747     # passes https://<computer>.<network>.ts.net on to Fetch, for your own devices only
 ```
 
-Put that address under "Your other devices" in Settings, and choose "Sign in a device" for a code to type there. Never use Tailscale's Funnel for it: whoever is signed in to Fetch can have your agents do anything. An agent's
-own tab still opens in Corgi, where Corgi runs.
+Put that address under "Your other devices" in Settings, and choose "Sign in a device" for a code to type there. Never use Tailscale's Funnel for it: whoever is signed in to Fetch can have your agents do anything.
 
-What Fetch keeps is one database, `~/.local/state/fetch/fetch.db`, with the pictures beside it. `FETCH_CONFIG` and `FETCH_STATE` name other places.
+Notifications are switched on in Settings on the phone itself. An iPhone needs Fetch on its Home Screen first. They pass through the service of the browser's maker, encrypted.
 
-## How it is built
+## Settings
 
-[docs/design.md](docs/design.md) is the program, [docs/page.md](docs/page.md) the page, [docs/roadmap.md](docs/roadmap.md) what comes later. [docs/0_Canon](docs/0_Canon/README.md) says which of it is decided.
+"Settings" on the page has most of them. All are in `~/.config/fetch/config.json`, written at the first live start; an edit counts from the next message.
+
+| Setting | What it is |
+|---|---|
+| `assistant` | the Claude `model` and `effort` Fetch itself thinks with |
+| `reader` | the same for what sorts agents' own messages. Left out, the assistant's |
+| `summary` | the same for what sums up earlier reports. `null` switches it off |
+| `agents`, `default` | what a new agent can run on; `for` says what each is good for, and Fetch chooses by it. `default` is the usual one |
+| `planner` | the one of these that plans are made with. It has to be a Claude |
+| `folders` | your own names for folders. Work can start in any other one too |
+| `archiveDays` | after how many quiet days a finished topic puts itself away. `0` for never |
+| `copies` | where copies of agents' pictures and films are kept (`folder`), and for how many `days` after you are done with them. `0` for good |
+| `address` | the https address for your other devices |
+| `updatesFrom` | the git remote new versions come from, such as `origin`. Left out, Fetch asks nobody |
+| `adobeFonts` | the id of an Adobe Fonts project with Hobeaux and Aglet Sans, the fonts Fetch is drawn for. Left out, your computer's |
+| `relay` | the address of a relay for web chats, if you run one |
+
+A program that is no agent can report too, such as a backup that runs as a service. The topic's id is what the `topic` tool prints:
+
+```sh
+FETCH_PROGRAM="Backup" FETCH_TOPIC=20270101-abcde ./fetch report --priority high "Last night's backup failed"
+```
+
+## When something goes wrong
+
+- **What happened** is in `~/.local/state/fetch/fetch.log`.
+- **What Fetch keeps** is one database beside it, `fetch.db`, and the pictures. Copy the folder while Fetch is stopped, and you have a backup. `FETCH_STATE` and `FETCH_CONFIG` name other places.
+- **"Fetch can't use port 4747"**: one is running already.
+- **An agent has no tools for reaching you**: it was started before the mod. Right-click it and restart it.
+- **A new version**: `git pull`, and the page offers it. It is tried first, so one that doesn't start leaves you with the Fetch you have.
+
+## Working on it
+
+[docs/design.md](docs/design.md) is the program, [docs/page.md](docs/page.md) the page, [docs/planning.md](docs/planning.md) planning threads, and [docs/roadmap.md](docs/roadmap.md) what comes later. [AGENTS.md](AGENTS.md) has the rules for changes.
 
 ```sh
 bun run check     # types

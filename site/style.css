@@ -85,6 +85,7 @@ p { max-width: 34em; text-wrap: pretty; }
 .through { list-style: none; display: grid; grid-template-columns: repeat(4, 1fr); gap: 28px; padding: 44px 0 0; font-size: 17px; }
 .through li { padding: 0; }
 .through b { color: var(--bright); }
+.more { padding-top: 32px; }
 .corgi > .under { padding-top: 30px; max-width: none; }
 .with img { display: inline-block; vertical-align: -6px; margin-right: 5px; }
 @media (prefers-reduced-motion: no-preference) { .busy { animation: busy 1.600s ease-in-out infinite; } @keyframes busy { 50% { opacity: .35; } } }

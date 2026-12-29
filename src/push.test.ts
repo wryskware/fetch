@@ -788,3 +788,187 @@ for (const how of ["switched off", "signed out"]) test(`of what was sent to a ph
   await noticed();
   expect(kept()).not.toContain(endpoint);
 });
+
+// ---- 9: Apple's browsers, which close nothing in its first 30 seconds, so that a line which only tells of settled ones stays ----
+
+/** Asks this in a notification of its own, and gives its number and how to settle it. */
+async function asked(h: ReturnType<typeof start>, endpoint: string, text: string) {
+  let id = "";
+  const { n } = await sent(h, endpoint, () => { id = h.ask(text); });
+  return { n, settle: () => { ok(h.r.store.closeQuestion(id)); } };
+}
+const numbers = (...of: { n: string }[]) => of.map(x => x.n).sort(), over = (say: Said) => [...(say.over ?? [])].sort();
+/** How many a clearing line says were settled. */
+const many = (say: Said) => Number(say.title.match(/\d+/)?.[0]);
+/** The longest that Fetch takes from a change to a call with a `settle` of 100, with some to spare. */
+const soon = () => Bun.sleep(900);
+
+test("Apple gets a call that only takes away once two can go, an earlier such line counted; one alone waits for the next notification", async () => {
+  const h = start({ push: { settle: 100, young: 20_000 } }), endpoint = "https://api.push.apple.com/one";
+  await h.on(endpoint, ALL, h.p.post, CLEARS);
+  const [one, two, three, four, five] = [await asked(h, endpoint, "One?"), await asked(h, endpoint, "Two?"), await asked(h, endpoint, "Three?"), await asked(h, endpoint, "Four?"), await asked(h, endpoint, "Five?")];
+  age(h.r, 30_000);
+  one.settle();
+  await soon();
+  expect(clearing(h, endpoint)).toEqual([]);
+  expect(await named(h, endpoint)).toEqual([one.n]);
+  two.settle(); three.settle();
+  await until("two are taken away", () => clearing(h, endpoint).length === 1);
+  const first = clearing(h, endpoint)[0]!;
+  expect([over(first), many(first), !!first.n]).toEqual([numbers(two, three), 2, true]);
+  await Bun.sleep(20);
+  age(h.r, 30_000);
+  four.settle();
+  await until("the line and one more are taken away", () => clearing(h, endpoint).length === 2);
+  const second = clearing(h, endpoint)[1]!;
+  expect([over(second), many(second)]).toEqual([numbers(first, four), 1]);
+  // That line alone brings no call, however old it is and whatever changes; it goes with the next notification.
+  await Bun.sleep(20);
+  age(h.r, 30_000);
+  h.r.fetch.changed();
+  await soon();
+  expect(clearing(h, endpoint)).toHaveLength(2);
+  expect(await named(h, endpoint)).toEqual([second.n]);
+  // Once it is gone it counts no more.
+  five.settle();
+  await soon();
+  expect(clearing(h, endpoint)).toHaveLength(2);
+}, 20_000);
+
+test("what is too young for Apple goes unnamed in every call and is named in a later one", async () => {
+  const h = start({ push: { settle: 100, young: 20_000 } }), endpoint = `${APPLE}one`, trial = async () => { expect((await h.p.post("/push", { try: true })).status).toBe(200); return over(to(h, endpoint).at(-1)!); };
+  await h.on(endpoint, ALL, h.p.post, CLEARS);
+  const old = [await asked(h, endpoint, "One?"), await asked(h, endpoint, "Two?"), await asked(h, endpoint, "Three?")];
+  age(h.r, 30_000);
+  const young = [await asked(h, endpoint, "Four?"), await asked(h, endpoint, "Five?")];
+  old[0]!.settle(); young[0]!.settle(); young[1]!.settle();
+  await soon();
+  expect(clearing(h, endpoint)).toEqual([]); // Three are settled, but only one can go.
+  expect(await named(h, endpoint)).toEqual([old[0]!.n]);
+  expect(await trial()).toEqual([]);
+  age(h.r, 30_000);
+  expect(await trial()).toEqual(numbers(...young));
+  expect(await trial()).toEqual([]);
+});
+
+test("what was too young for Apple is taken away by itself once it is old enough, and once", async () => {
+  const young = 1500, h = start({ push: { settle: 100, young } }), endpoint = `${APPLE}one`;
+  await h.on(endpoint, ALL, h.p.post, CLEARS);
+  const old = [await asked(h, endpoint, "One?"), await asked(h, endpoint, "Two?")];
+  age(h.r, 30_000);
+  const late = [await asked(h, endpoint, "Three?"), await asked(h, endpoint, "Four?")], came = h.s.got.at(-1)!.at;
+  for (const x of [...old, ...late]) x.settle();
+  await until("the old ones are taken away", () => clearing(h, endpoint).length === 1);
+  expect(over(clearing(h, endpoint)[0]!)).toEqual(numbers(...old));
+  await until("the others are, too", () => clearing(h, endpoint).length === 2);
+  const call = h.s.got.at(-1)!;
+  expect(over(call.say)).toEqual(expect.arrayContaining(numbers(...late)));
+  expect(many(call.say)).toBe(2);
+  expect(call.at - came).toBeGreaterThan(young - 50);
+  await Bun.sleep(young + 900);
+  expect(clearing(h, endpoint)).toHaveLength(2);
+}, 10_000);
+
+test("while something is too young for one iPhone, neither what is old enough there nor another phone has to wait for it", async () => {
+  const h = start({ push: { settle: 100, young: 20_000 } }), [apple, google] = [`${APPLE}one`, `${GOOGLE}one`], other = await h.device();
+  await h.on(apple, { questions: true, work: false }, h.p.post, CLEARS);
+  await h.on(google, { questions: false, work: true }, other.post, CLEARS);
+  const old = [await asked(h, apple, "One?"), await asked(h, apple, "Two?")];
+  age(h.r, 30_000);
+  const young = [await asked(h, apple, "Three?"), await asked(h, apple, "Four?")];
+  let report = "";
+  const measured = await sent(h, google, () => { report = h.report("Measured."); });
+  for (const x of young) x.settle();
+  await soon();
+  expect([apple, google].map(e => clearing(h, e).length)).toEqual([0, 0]);
+  h.r.fetch.read([report]);
+  for (const x of old) x.settle();
+  await soon();
+  expect({ google: clearing(h, google).map(over), apple: clearing(h, apple).map(over) }).toEqual({ google: [[measured.n]], apple: [numbers(...old)] });
+  // Elsewhere the program closes the line itself, so nothing may tell it that it stays.
+  expect(JSON.stringify(clearing(h, google)[0])).not.toContain("stays");
+}, 10_000);
+
+test("a clearing call that Apple refused isn't tried in a loop, and what it named goes with the next notification", async () => {
+  const h = start({ push: { settle: 50, young: 0 } }), endpoint = `${APPLE}one`;
+  await h.on(endpoint, ALL, h.p.post, CLEARS);
+  const both = [await asked(h, endpoint, "One?"), await asked(h, endpoint, "Two?")];
+  h.s.answer = () => (h.s.got.at(-1)!.say.clear ? 403 : 201);
+  for (const x of both) x.settle();
+  await until("it is tried", () => clearing(h, endpoint).length > 0);
+  await Bun.sleep(1500);
+  // That it failed is news for the page, and may bring a second try.
+  expect(clearing(h, endpoint).length).toBeLessThanOrEqual(2);
+  expect(await named(h, endpoint)).toEqual(numbers(...both));
+});
+test("nor is it while another phone waits for something to be old enough", async () => {
+  const h = start({ push: { settle: 50, young: 20_000 } }), [apple, google] = [`${APPLE}one`, `${GOOGLE}one`], other = await h.device();
+  await h.on(apple, ALL, h.p.post, CLEARS);
+  await h.on(google, ALL, other.post, CLEARS);
+  const both = [await asked(h, apple, "One?"), await asked(h, apple, "Two?")];
+  await until("both phones have them", () => to(h, google).length === 2);
+  await Bun.sleep(20);
+  h.s.answer = (_, endpoint) => (endpoint === google ? 403 : 201);
+  for (const x of both) x.settle();
+  await until("it is tried", () => clearing(h, google).length > 0);
+  await Bun.sleep(1500);
+  expect(clearing(h, google).length).toBeLessThanOrEqual(2);
+});
+
+test("an iPhone whose user doesn't want that, or whose page is too old, gets no clearing call", async () => {
+  const h = start({ push: { settle: 50, young: 0 } }), ends = ["wants", "off", "old"].map(x => APPLE + x), devices = [await h.device(), await h.device()];
+  await h.on(ends[0]!, ALL, h.p.post, CLEARS);
+  await h.on(ends[1]!, { ...ALL, clear: false }, devices[0]!.post, CLEARS);
+  await h.on(ends[2]!, ALL, devices[1]!.post);
+  const both = [await asked(h, ends[0]!, "One?"), await asked(h, ends[0]!, "Two?")];
+  await until("all have them", () => ends.every(e => to(h, e).length === 2));
+  const had = ends.map(e => numbers(...to(h, e)));
+  for (const x of both) x.settle();
+  await until("the first is called", () => clearing(h, ends[0]!).length === 1);
+  await soon();
+  expect(ends.map(e => clearing(h, e).length)).toEqual([1, 0, 0]);
+  h.ask("Three?");
+  await until("all are told", () => ends.every(e => to(h, e).some(say => say.body.includes("Three?"))));
+  expect(ends.slice(1).map(e => over(to(h, e).at(-1)!))).toEqual(had.slice(1));
+});
+
+const program = await Bun.file(join(import.meta.dir, "../web/sw.js")).text();
+/** An iPhone with Fetch's own program: each call it is given arrives 31 seconds after the one before, and closing one that is younger than 30 does nothing. */
+function iphone() {
+  let now = 0, push = (_: object) => {};
+  const all: { title: string; data: { n?: string; clear?: boolean }; at: number; open: boolean; close(): void }[] = [], standing = () => all.filter(n => n.open);
+  const registration = {
+    showNotification: async (title: string, { data }: { data: object }) => { const n = { title, data: structuredClone(data), at: now, open: true, close() { if (now - n.at >= 30_000) n.open = false; } }; all.push(n); },
+    getNotifications: async () => standing(),
+  };
+  new Function("self", program)({ registration, clients: {}, skipWaiting() {}, addEventListener: (what: string, f: typeof push) => { if (what === "push") push = f; } });
+  return { all, standing, async gets(words: string) { now += 31_000; let done: unknown; push({ data: { json: () => JSON.parse(words) }, waitUntil: (p: unknown) => { done = p; } }); await done; } };
+}
+test("whatever is asked and settled, in any order, an iPhone that is on shows all that is open, at most one line, and never two that could go", async () => {
+  // a: a question comes. s: the oldest open one is settled, S: the newest. t: the trial, which stays until it is tapped.
+  await Promise.all(["aasaSSas", "aaaassassS", "aaSsataass"].map(async steps => {
+    // On the phone's clock all that Fetch sends is old by the time the next one comes, so on Fetch's own nothing has to be.
+    const h = start({ push: { settle: 50, young: 0 } }), endpoint = `${APPLE}one`, phone = iphone(), open: Awaited<ReturnType<typeof asked>>[] = [];
+    let given = 0, trials = 0;
+    await h.on(endpoint, ALL, h.p.post, CLEARS);
+    const lines = () => phone.standing().filter(n => n.data.clear), arrive = async () => {
+      for (const g of h.s.got.slice(given)) {
+        const had = phone.all.length;
+        await phone.gets(g.words);
+        given++;
+        expect([steps, given, phone.all.length - had, phone.standing().at(-1) === phone.all.at(-1), lines().length]).toEqual([steps, given, 1, true, g.say.clear ? 1 : 0]);
+      }
+    };
+    for (const step of steps) {
+      if (step === "a") open.push(await asked(h, endpoint, `Q${open.length}?`));
+      else if (step === "t") { trials++; expect((await h.p.post("/push", { try: true })).status).toBe(200); }
+      else (step === "s" ? open.shift() : open.pop())!.settle();
+      await Bun.sleep(450); // Fetch has looked, and called if it wanted to.
+      await arrive();
+      const still = phone.standing().map(n => n.data.n), trial = phone.standing().filter(n => n.title === "This is how Fetch calls you").length;
+      expect([steps, given, open.every(x => still.includes(x.n)), trial, still.length - open.length - trial <= 1]).toEqual([steps, given, true, trials, true]);
+    }
+    expect(clearing(h, endpoint).length).toBeGreaterThan(0);
+    await h.r.end();
+  }));
+}, 40_000);

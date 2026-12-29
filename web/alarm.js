@@ -167,7 +167,7 @@ export function alarm({ view, chat, titleOf, visit, ask, tell }) {
       if (far && choices.notify && leave() === "granted") far.on(choices).catch(() => {});
     },
     /** Whether they come while the page is closed, too: by way of a phone's maker. */
-    far: !!far,
+    far: far && { stays: far.stays },
     /** Says whether it went on. */
     async notifications(on) {
       if (far) {

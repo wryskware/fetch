@@ -12,7 +12,7 @@ const from = (f: string) => import(join(at, f));
 const [{ frame, ui }, { Model, Selection, View }, agentRows, sidebar, viewerRef, { grid, unknown }, palette, badge, corgiBadge] = await Promise.all(
   ["src/render.ts", "src/layout.ts", "src/agent_rows.ts", "src/sidebar.ts", "src/viewer_ref.ts", "site/terminal.ts", "src/palette.ts", "src/assets/corgi_badge.ts", "src/corgi_badge.ts"].map(from));
 
-const COLS = 108, ROWS = 27, SIDE = 34;
+const COLS = 108, ROWS = 36, SIDE = 34;
 
 // ---- the studio, as in `src/demo.ts` ----
 
@@ -20,13 +20,16 @@ const agent = (id: number, topic: string, name: string, activity = "") => ({ top
 const agents = [
   agent(2, "Saves", "Saves survive a crash"),
   agent(1, "Night sky", "Three night skies"),
+  agent(7, "Storms at sea", "Storms at sea"),
+  agent(8, "Sky and gulls", "Sky and gulls", "Watching the gulls"),
+  agent(9, "Torn sails", "Torn sails", "Tearing the first sail"),
+  agent(3, "Bigger sea", "Bake the bigger sea"),
   agent(4, "Boats", "Heavier hulls", "Tuning the big hull"),
   agent(5, "Boats", "Drift tests", "Trying the small hull"),
-  agent(3, "Bigger sea", "Bake the bigger sea"),
   agent(6, "Fish", "Fish return at dawn"),
 ];
 const space = (id: number, name: string, active: boolean, working: number, agents: number, gb: number, cpu: number) => sidebar.workspaceEntry({ id: viewerRef.workspace(1, id), name, cwd: `/demo/${name}`, active, working, agents, resources: sidebar.work({ id, known: true, cpu, memory: BigInt(Math.round(gb * 1024)) * 1048576n }) });
-const spaces = [space(1, "harbour", true, 2, 6, 2.1, 38), space(2, "keyboard", false, 0, 1, 0.3, 1)];
+const spaces = [space(1, "harbour", true, 4, 9, 3.2, 51), space(2, "keyboard", false, 0, 1, 0.3, 1)];
 
 const model = new Model(), chosen = new Selection(), first = model.newTab("Heavier hulls");
 const second = model.split(first, "horizontal");
@@ -107,7 +110,7 @@ cells.forEach((row, r) => {
 const badgeAt = Array.from({ length: SIDE }, (_, x) => x).findIndex(x => corgiBadge.hit("image", SIDE, x, 0));
 const rowOf = (name: string) => { const r = cells.findIndex((row, i) => i > 8 && row.slice(0, SIDE).map(c => c[0]).join("").includes(name)); if (r < 0) throw Error(`Corgi's sidebar has no "${name}"`); return r; };
 const rows = agents.map(a => [a.topic, (((rowOf(a.e.name) + 0.5) * H + AIR) / (ROWS * H + AIR * 2)).toFixed(4)]);
-const svg = `<svg id="corgi" viewBox="0 ${-AIR} ${COLS * W} ${ROWS * H + AIR * 2}" data-rows='${JSON.stringify(rows)}' role="img" aria-label="Corgi's window: six agents in its sidebar, two of them at work in panes side by side, one with words that came through Fetch">${under}${over}<image href="pictures/corgi.png" x="${badgeAt * W}" y="1" width="22" height="22"/></svg>`;
+const svg = `<svg id="corgi" viewBox="0 ${-AIR} ${COLS * W} ${ROWS * H + AIR * 2}" data-rows='${JSON.stringify(rows)}' role="img" aria-label="Corgi's window: nine agents in its sidebar, two of them at work in panes side by side, one with words that came through Fetch">${under}${over}<image href="pictures/corgi.png" x="${badgeAt * W}" y="1" width="22" height="22"/></svg>`;
 await Bun.write(join(import.meta.dir, "pictures/corgi.png"), Buffer.from(badge.png_base64, "base64"));
 await Bun.write(join(import.meta.dir, "corgi.LICENSE.txt"), Bun.file(join(at, "LICENSE")));
 const page = Bun.file(join(import.meta.dir, "index.html")), html = await page.text(), marks = /<!-- corgi -->[\s\S]*?<!-- \/corgi -->/;

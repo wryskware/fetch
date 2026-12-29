@@ -66,7 +66,9 @@ export function settings(box, { ask, calling, talk }) {
         }),
       way("Sounds", c.sound, "After a page is loaded, browsers let it sound only once you have clicked or typed in it.", on => calling.set({ sound: on }), async () => say((await calling.trySounds().catch(() => false)) ? "First: something needs you. Second: something is finished." : "This browser can't play them.")),
       el("fieldset", {}, el("legend", {}, "Alert about"), about("questions", "Questions for you", "Also what waits for your yes, and urgent reports"), about("work", "Finished work", "What agents report"), about("briefs", "Briefs", "")),
-      calling.far && el("fieldset", {}, el("legend", {}, "Settled elsewhere"), about("clear", "Take it away at once", "A silent call does it, which may flash up for a moment. Without this it goes with the next notification, or when you open Fetch here")),
+      calling.far && el("fieldset", {}, el("legend", {}, "Settled elsewhere"), calling.far.stays
+        ? about("clear", "Take several away at once", "It leaves one silent notification in their place, so it is done only when at least two can go. That one, and one settled alone, go with your next notification or when you open Fetch here")
+        : about("clear", "Take it away at once", "A silent call does it, which may flash up for a moment. Without this it goes with the next notification, or when you open Fetch here")),
       el("p", { class: "note" }, "Your agents' own sounds in Corgi go on; there prefix m mutes. Fetch's row in Corgi doesn't ring while a page alerts you to questions."));
   }
 

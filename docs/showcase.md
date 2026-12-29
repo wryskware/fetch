@@ -1,11 +1,11 @@
 ---
 design_status: exploration
-last_reviewed: 2026-12-22
+last_reviewed: 2026-12-29
 ---
 
 # What Fetch can do, and how to show it
 
-The outline that a new readme and the website ([[site]]) will be written from, once Fetch changes less. It sells; [[design]] and [[page]] explain. No finished wording: the lines in quotation marks are drafts.
+The outline that the readme and the website ([[site]]) are written from. It sells; [[design]] and [[page]] explain. No finished wording: the lines in quotation marks are drafts.
 
 ## The marks
 
@@ -13,7 +13,7 @@ The outline that a new readme and the website ([[site]]) will be written from, o
 - **building**: somebody is on it. It may stand under "Coming", without a date.
 - **planned**: in [[roadmap]]. It stays out of the readme and the site, or in one line under "Later".
 
-Checked against the code at `51b2101` on 22 December 2026, with all 747 tests passing. Fetch was rebuilt that same day, so "today" means built and tested, and not yet proven by weeks of use.
+Checked against the code at `40d8d6c` on 29 December 2026, for the readme and the site. Fetch was rebuilt on 22 December, so "today" means built and tested, and not yet proven by weeks of use.
 
 ## In one breath
 
@@ -121,14 +121,14 @@ All of them are shot by one script, `bun run pictures` in `site/`, from the demo
 
 1. **Whoever changes what somebody can do with Fetch changes its line here in the same commit.** One line, no more. `AGENTS.md` says so.
 2. **Each line names the files it rests on.** To see what moved since the last check, for example for part 3:
-   `git log --oneline 51b2101..main -- src/wakes.ts src/waits.ts`
+   `git log --oneline 40d8d6c..main -- src/wakes.ts src/waits.ts`
    No commits: still true. Some: read the line again. Then put the new commit under "The marks".
 3. **Such a check is due before the readme or the site is written or published, and otherwise never.** No calendar.
-4. **Pictures are shot by the script, all together,** and never one by one. The four in the readme were behind the page within the day; they change with the readme.
+4. **Pictures are shot by the script, all together,** and never one by one. The readme shows one of them, so it can't fall behind the site.
 
-## The readme, when it is time
+## The readme
 
-Practical, for somebody who is about to install it. In this order, about a page and a half:
+Practical, for somebody who is about to install it. Cut down on 29 December 2026. In this order, about two pages:
 
 1. One line, one picture, a link to the site.
 2. What it needs.
@@ -139,4 +139,4 @@ Practical, for somebody who is about to install it. In this order, about a page 
 7. When something goes wrong: where the log is, how to stop it, how to go back.
 8. How it is built, how to work on it, the licence.
 
-The long list "What it is like" leaves the readme and becomes the site.
+What sells Fetch is on the site and not here. Something new gets a line here only if somebody has to know a key, a command or a setting for it.

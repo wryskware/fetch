@@ -133,7 +133,7 @@ class DemoAgents implements Agents {
   private wrote = new Set<(agent: Id, w: Wrote) => void>();
   /** Writes its answer word by word, as a model does. */
   private answers(id: Id) {
-    const topic = this.live.find(l => l.id === id)!.topic, plans = isPlan(this.store.topic(topic)), step = PLANS[Math.min(this.planned.get(topic) ?? 0, PLANS.length - 1)]!;
+    const topic = this.live.find(l => l.id === id)!.topic, plans = isPlan(this.store.topic(topic)), step = PLANS[plans && pieces(this.store, topic).some(p => p.topic) ? PLANS.length - 1 : Math.min(this.planned.get(topic) ?? 0, PLANS.length - 1)]!;
     if (plans) {
       this.planned.set(topic, (this.planned.get(topic) ?? 0) + 1);
       this.later(900, () => { saw(this.store, topic); write(this.store, topic, step.plan); saw(this.store, topic); });
@@ -158,7 +158,8 @@ class DemoAgents implements Agents {
   async start(s: Start): Promise<Done<{ note: string }>> {
     if (isPlan(this.store.topic(s.topic))) {
       const id = this.add(`planner${++this.n}`, s.topic, "", "idle");
-      write(this.store, s.topic, { title: (/The user now says:\n> (.*)/.exec(s.prompt)?.[1] ?? "").replace(/^(i want|i'd like|maybe|let's|can we) /i, "").replace(/[.,!?].*$/, "").slice(0, 40).replace(/^./, c => c.toUpperCase()) || "Something new" });
+      // One that has its name keeps it: this may be a fresh planner in an old thread.
+      if (!points(this.store, s.topic).length) write(this.store, s.topic, { title: (/The user now says:\n> (.*)/.exec(s.prompt)?.[1] ?? "").replace(/^(i want|i'd like|maybe|let's|can we) /i, "").replace(/[.,!?].*$/, "").slice(0, 40).replace(/^./, c => c.toUpperCase()) || "Something new" });
       this.answers(id);
       return { ok: true, note: "" };
     }
@@ -324,7 +325,7 @@ I'd go with around it. It is what makes your goal true. I looked at the wave cod
   task({ topic: gulls.t, agent: gulls.a, title: "Sky and gulls", steps: steps(1, "The sky turns two minutes ahead", "Gulls leave the water", "Five people try it") });
   task({ topic: sails.t, agent: sails.a, title: "Torn sails", steps: steps(2, "A sail that tears", "A third less speed", "Mending in port", "A look at it from the pier") });
   when(2 * MIN);
-  const torn = first(sails.a, { kind: "direction", text: "What happens to a torn sail when somebody quits before they reach port?", blocks: "mending in port", options: [{ label: "A", line: "It is still torn when they come back" }, { label: "B", line: "It is mended overnight, for a little money" }], pick: { label: "A", why: "It is what the save holds now." } });
+  const torn = first(sails.a, { kind: "direction", text: "What happens to a torn sail when somebody quits before they reach port?", options: [{ label: "A", line: "It is still torn when they come back" }, { label: "B", line: "It is mended overnight, for a little money" }], pick: { label: "A", why: "It is what the save holds now." } });
   when(MIN);
   fine(passOn(store, me, torn, "The plan says a storm costs time and sails, but not for how long. I would take **B**: you limp home with a story, and don't begin the next evening with a slow boat."));
   when(3 * MIN);

@@ -4,6 +4,7 @@ What somebody who uses Fetch will notice, newest first. After an update the page
 
 ## 2026-12-29
 
+- **No more “Settled” piling up on an iPhone.** Apple no longer lets those silent notifications take themselves away. Now one comes only when at least two others can go, it says how many were settled, and there is never more than one: the next notification takes it along, and so does opening Fetch on the phone. Those that piled up go when you open it.
 - **Reports say how it works.** Claude agents are now told to explain how something they built or fixed works, and to name what it relies on that you may not expect, such as a workaround, a background process or a changed setting. The lines about earlier reports on a card no longer leave that out.
 - **Questions stand in the talk.** In a planning thread, and wherever you talk to an agent directly, a question no longer comes up as a card over the chat. It stands under the words it came from, with its choices: pick one there, or just type. When you are elsewhere it still reaches you as a card in the main chat.
 - **You talk to it, so it looks like it.** What the planner or the agent writes to you there is plain text now, like the other side of any chat, no longer drawn as a quotation.

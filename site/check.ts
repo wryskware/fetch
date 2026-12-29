@@ -52,6 +52,9 @@ if (import.meta.main) {
     await b.until("the agent's reply", `${talk}.includes("The moon is up in all seven levels")`);
     await Bun.sleep(500);
     await b.key("2"); await Bun.sleep(200); await b.key("Enter");
+    await b.until("the question of a plan's piece, with the planner's word", `${card}.includes("What happens to a torn sail") && ${card}.includes("The planner")`);
+    await Bun.sleep(500);
+    await b.key("2"); await Bun.sleep(200); await b.key("Enter");
     await b.until("the caught question", `${card}.includes("How steep")`);
     await b.js(`document.getElementById("input").focus()`); await Bun.sleep(600); await b.type("make a lighthouse"); await Bun.sleep(200); await b.js(`document.getElementById("send").click()`);
     await b.until("a new topic with an agent", `document.getElementById("topics").innerText.includes("A lighthouse")`);
@@ -59,8 +62,14 @@ if (import.meta.main) {
     await say("play-2");
     if (await b.js(`${card}.includes("Which night sky") || ${card}.includes("214 old")`)) wrong.push("a settled card came back");
     await b.js(`[...document.querySelectorAll("#topics button")].find(e => e.textContent.includes("Boats steer")).click()`);
-    await b.until("the film", `[...document.querySelectorAll("#talk video")].some(v => v.videoWidth)`);
+    await b.until("the film", `[...document.querySelectorAll("#face video, #talk video")].some(v => v.videoWidth)`);
     await say("play-3");
+    await b.js(`[...document.querySelectorAll("#topics button")].find(e => e.textContent.includes("Storms at sea")).click()`);
+    await b.until("the plan beside the talk", `document.body.innerText.includes("The plan") && document.body.innerText.includes("Boats never sink")`);
+    await b.js(`document.getElementById("input").focus()`); await b.type("could a storm tear a flag too?"); await Bun.sleep(200); await b.js(`document.getElementById("send").click()`);
+    await b.until("the planner's answer", `/Taken in/.test(${talk}.split("tear a flag too?")[1] ?? "")`);
+    if (!(await b.js(`document.getElementById("head").innerText.includes("Storms at sea")`))) wrong.push("the thread lost its name");
+    await say("play-4");
   } catch (e) { wrong.push((e as Error).message); }
   finally { await b.close(); server.stop(true); }
   for (const w of [...wrong, ...b.errors.map(e => `error: ${e}`), ...missing.map(m => `missing: ${m}`)]) console.log(w);

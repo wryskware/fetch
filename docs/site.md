@@ -1,6 +1,6 @@
 ---
 design_status: exploration
-last_reviewed: 2026-12-22
+last_reviewed: 2026-12-29
 ---
 
 # A website for Fetch: the plan
@@ -27,10 +27,11 @@ One page, dark, in Fetch's own colours. The strings that tie a topic to its line
 
 1. **"Say it once."**, one sentence, and at once
 2. **Fetch itself, playable.** Not a film: the real page with the demo's studio in it. A visitor picks a night sky and sees it go to the agent.
-3. **The other parts that sell it**, one picture or short film each.
-4. **The three ways the talk is drawn.**
-5. **What it needs**, plainly, with "young, and made for one person's setup so far".
-6. **Two commands and the way to the repository.**
+3. **Corgi**, and that Fetch is an extension to it.
+4. **The other parts that sell it**, one picture each: one question at a time, how far it is, thinking something through with a planner, the night, what waits for a yes, and the phone.
+5. **The three ways the talk is drawn**, and a row of small things in words.
+6. **What it needs**, plainly, with "young, and made for one person's setup so far".
+7. **Two commands and the way to the repository.**
 
 No sign-up, no tracking, no cookies, nothing loaded from elsewhere. So no banner either.
 
@@ -53,7 +54,9 @@ In `site/`, which is no part of what Fetch runs on: a change there offers nobody
 | `bun run build` | puts the site together in `site/out/` |
 | `bun run pictures` | shoots every picture anew from the playable page, and builds. 15 seconds |
 | `bun corgi.ts <source>` | has Corgi's own renderer draw the studio as a Corgi window, and keeps it in `index.html`. Only for a new look of Corgi or a new story |
-| `bun run check` | opens the built site in a browser, answers all three cards, starts work, plays a film; fails on any error or missing file |
+| `bun run check` | opens the built site in a browser, answers cards, starts work, plays a film, talks to the planner; fails on any error or missing file |
+
+A new file system or crypto call in Fetch may need its stand-in in `site/play/bun.ts`: the build names what is missing.
 
 The pictures are kept in the repository, so that what goes out was looked at. They come from the demo and from nowhere else.
 `.github/workflows/site.yml` builds, checks and puts the site out, and only when somebody starts it by hand. The front page of `wryskware.dev` is a repository of its own, `wryskware.github.io`: plain files with nothing to build.
@@ -68,8 +71,6 @@ Corgi is under the MIT licence. The window, its sidebar and tabs come from its o
 Hobeaux for titles and Aglet Sans for text, picked by the owner on 22 December 2026, and JetBrains Mono for Corgi's window and for commands. The first two are from Adobe Fonts. Adobe allows them on a site only through its own address (`use.typekit.net`), so they are not in the repository, visitors' browsers get them from Adobe, and they stop with the owner's subscription. Then Inter stands in, which is kept here.
 
 ## Where it lives
-
-`wryskware.dev` itself shows no page today; only names below it do.
 
 **The address is `wryskware.dev/fetch`**, chosen by the owner on 22 December 2026. It reads as a product of its maker, the next project has its place beside it, and it moves easily should the name change. The front of `wryskware.dev` gets a small page
 of its own, with a line on each project. Not taken: `heyfetch.` and `sayitonce.wryskware.dev`, and `fetch.wryskware.dev`, which reads like an API.
@@ -122,10 +123,9 @@ It is public then, so the owner says yes first. The push puts out the code and t
 2. The demo shows what [[showcase]] needs. Done.
 3. The page, and the front page of `wryskware.dev`, on this computer. Done.
 4. The owner looks, and says yes to going public. Done, with the name Fetch.
-5. The repository `wryskware.github.io`, with the domain set in it; the records; then this repository's pages, by the workflow. Done. If GitHub makes no certificate, take the domain out of that repository's Pages settings and set it again: it asks for one only then. The domain is still to be verified at GitHub, by the owner.
-6. The repository's link on GitHub leads to the site. Done. The readme is still to be cut down to the practical one.
+5. The repository `wryskware.github.io`, with the domain set in it; the records; then this repository's pages, by the workflow. Done. If GitHub makes no certificate, take the domain out of that repository's Pages settings and set it again: it asks for one only then. The domain is verified at GitHub.
+6. The repository's link on GitHub leads to the site. Done. The readme is the practical one.
 
 ## Left to the owner
 
-- Whether the name "Fetch" stays; [[roadmap]] has it as open. The site makes a name hard to change, so it should be settled with step 4.
 - The go for anything public: the site, DNS, the repository's description and link.

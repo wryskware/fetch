@@ -5,7 +5,8 @@ import { expect, test } from "bun:test";
 // @ts-expect-error the page's own script has no types
 import { isPhone, lacks } from "../web/phone.js";
 // @ts-expect-error the page's own script has no types
-import { leaveSays } from "../web/settings.js";
+import { leaveSays, settings } from "../web/settings.js";
+import { element, useDom, within, wordsIn } from "./testing/page-dom";
 import { browser } from "./testing/tabs";
 
 const IPHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 26_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.1 Mobile/15E148 Safari/604.1";
@@ -46,7 +47,7 @@ const question = (id: string) => ({ id, topic: "lake", question: `Which ${id}?` 
 const KEY = "BAECAw", state = (queue: object[] = []) => ({ topics: [{ id: "lake" }], queue, holds: [], reports: [], main: { floor: 1, entries: [] }, push: { key: KEY, used: false } });
 /** A phone's browser. It gives a new address each time it is asked for one; Fetch calls those in `void_` lost. */
 function onPhone({ userAgent = IPHONE, standalone = true, kept = {} as Record<string, string>, leave = "granted" as "granted" | "denied" | "default", answer = "granted" as "granted" | "denied" } = {}) {
-  const asked: { path: string; body: any }[] = [], void_ = new Set<string>(), p = { asked, void_, sub: null as any, registered: [] as string[], made: 0, open: [] as { data: unknown; closed: boolean; close(): void }[] };
+  const asked: { path: string; body: any }[] = [], void_ = new Set<string>(), p = { asked, void_, sub: null as any, registered: [] as string[], made: 0, open: [] as { data: unknown; closed: boolean; close(): void }[], /** What the browser lists instead of `open`. */ list: null as null | (() => Promise<object[]>) };
   const pushManager = {
     getSubscription: async () => p.sub,
     async subscribe({ userVisibleOnly, applicationServerKey }: { userVisibleOnly: boolean; applicationServerKey: Uint8Array }) {
@@ -55,7 +56,7 @@ function onPhone({ userAgent = IPHONE, standalone = true, kept = {} as Record<st
       return p.sub = { endpoint, options: { applicationServerKey: new Uint8Array(applicationServerKey).buffer }, unsubscribe: async () => { p.sub = null; return true; } };
     },
   };
-  const registration = { pushManager, getNotifications: async () => p.open.filter(n => !n.closed) };
+  const registration = { pushManager, getNotifications: async () => p.list?.() ?? p.open.filter(n => !n.closed) };
   const b = browser({ kept, leave, answer, more: {
     navigator: { userAgent, maxTouchPoints: 5, standalone, serviceWorker: { register: async (path: string) => { p.registered.push(path); return registration; }, ready: Promise.resolve(registration), getRegistration: async () => registration } },
     window: { PushManager: class {}, Notification: class {} }, globals: { isSecureContext: true, matchMedia: () => ({ matches: false }) },
@@ -146,21 +147,26 @@ test("on a computer nothing of this happens: the page shows its notifications it
 // ---- what the browser wakes ----
 
 const program = await Bun.file(join(import.meta.dir, "../web/sw.js")).text();
-interface Shown { title: string; body: string; silent: boolean; data: unknown; closed: boolean }
-/** The program with nothing but what a browser gives it. `open` are Fetch's pages; `lag` is how long the browser's list stays behind what was shown, in milliseconds. */
-function woken(open: { focus(): Promise<unknown>; postMessage(m: unknown): void }[] = [], lag = 0) {
+interface Shown { title: string; body: string; silent: boolean; data: unknown; closed: boolean; at: number }
+/** The program with nothing but what a browser gives it. `open` are Fetch's pages; `lag` is how long the browser's list stays behind what was shown, in milliseconds.
+ * With a `clock` it is one of Apple's since iOS 26.5: it does nothing when a notification is closed in its first 30 seconds, and tells nobody. */
+function woken(open: { focus(): Promise<unknown>; postMessage(m: unknown): void }[] = [], lag = 0, clock?: { now: number }) {
   const on = new Map<string, (e: object) => void>(), shown: Shown[] = [], listed = new Map<Shown, number>(), did: string[] = [], opened: string[] = [];
   const self = {
     addEventListener: (what: string, f: (e: object) => void) => { on.set(what, f); }, skipWaiting: async () => {},
     registration: {
       async showNotification(title: string, o: { body: string; silent?: boolean; data: unknown }) {
         await new Promise(r => setTimeout(r, 5));
-        const n = { title, body: o.body, silent: !!o.silent, data: structuredClone(o.data), closed: false };
+        const n = { title, body: o.body, silent: !!o.silent, data: structuredClone(o.data), closed: false, at: clock?.now ?? 0 };
         shown.push(n);
         listed.set(n, performance.now() + lag);
         did.push(`shows ${title}`);
       },
-      getNotifications: async () => shown.filter(n => !n.closed && listed.get(n)! <= performance.now()).map(n => ({ title: n.title, body: n.body, data: n.data, close() { if (!n.closed) did.push(`closes ${n.title}`); n.closed = true; } })),
+      getNotifications: async () => shown.filter(n => !n.closed && listed.get(n)! <= performance.now()).map(n => ({ title: n.title, body: n.body, data: n.data, close() {
+        if (clock && clock.now - n.at < 30_000) return void did.push(`is refused ${n.title}`);
+        if (!n.closed) did.push(`closes ${n.title}`);
+        n.closed = true;
+      } })),
     },
     clients: { claim: async () => {}, matchAll: async (o?: { type?: string }) => ((o?.type ?? "window") === "window" ? open : []), openWindow: async (to: string) => { opened.push(to); return null; } },
   };
@@ -168,7 +174,11 @@ function woken(open: { focus(): Promise<unknown>; postMessage(m: unknown): void 
   /** As a browser does: it waits for what it is told to wait for. */
   const fire = async (what: string, e: object) => { const waits: unknown[] = []; on.get(what)!({ ...e, waitUntil: (p: unknown) => waits.push(p) }); await Promise.all(waits); return waits.length; };
   return {
-    shown, opened, did,
+    shown, opened, did, list: self.registration.getNotifications,
+    /** What stands there, by title. */
+    standing: () => shown.filter(n => !n.closed).map(n => n.title),
+    /** One that the program from before 29 December 2026 showed. */
+    before: (title: string, data: object) => self.registration.showNotification(title, { body: "From before.", silent: true, data }),
     push: (data: string | null) => fire("push", { data: data === null ? null : { json: () => JSON.parse(data), text: () => data } }),
     tap: (n: Shown) => fire("notificationclick", { notification: { data: n.data, close() { n.closed = true; } } }),
   };
@@ -224,4 +234,87 @@ test("a call that only takes away shows a silent line first and closes that, too
     await w.push(JSON.stringify({ ...SAYS, title: "line", n: "line", what: [], place: { chat: "", id: "" }, over: ["one"], clear: true }));
     expect([lag, w.shown.at(-1)!.silent, w.did[0], w.did.slice(1).sort()]).toEqual([lag, true, "shows line", ["closes line", "closes one"]]);
   }
+});
+
+// ---- an iPhone, which refuses to close what is younger than 30 seconds ----
+
+const LINE = { title: "2 settled", body: "Nothing to do here.", place: { chat: "", id: "" }, what: [], clear: true, stays: true }, TRIAL = { title: "This is how Fetch calls you", body: "A tap on it.", place: { chat: "", id: "" }, what: [], n: "trial" };
+const about = (title: string, id = title, n = title) => ({ ...SAYS, title, n, what: [{ id, kind: "question", chat: "lake" }] });
+
+test("on an iPhone the line stays, and the next call of any sort shows itself first and then closes it, one from before too, and nothing else", async () => {
+  const next: [string, string | null][] = [["another line", JSON.stringify({ ...LINE, title: "1 settled", n: "line 2", over: [] })], ["a question", JSON.stringify(about("Next"))], ["the trial", JSON.stringify(TRIAL)], ["nothing", null], ["no JSON", "{"], ["null", "null"], ["{}", "{}"]];
+  for (const [what, data] of next) {
+    const clock = { now: 0 }, w = woken([], 0, clock);
+    // A topic may have this name, and its notification asks something.
+    for (const say of [about("one"), about("Settled", "open"), about("two")]) await w.push(JSON.stringify(say));
+    await w.before("Settled", { place: LINE.place, what: [], n: "old line" });
+    clock.now += 31_000;
+    w.did.length = 0;
+    await w.push(JSON.stringify({ ...LINE, n: "line", over: ["one", "two"] }));
+    expect([what, w.did[0], w.did.slice(1).sort(), w.standing(), w.shown.at(-1)!.silent]).toEqual([what, "shows 2 settled", ["closes Settled", "closes one", "closes two"], ["Settled", "2 settled"], true]);
+    clock.now += 31_000;
+    w.did.length = 0;
+    await w.push(data);
+    const own = w.shown.at(-1)!.title;
+    // Also not tried in vain: the one just shown is left alone.
+    expect([what, w.did]).toEqual([what, [`shows ${own}`, "closes 2 settled"]]);
+    expect([what, w.standing()]).toEqual([what, ["Settled", own]]);
+  }
+});
+
+/** An iPhone with Fetch's page and its program on one clock, on which `blue` is settled and `red` is not. */
+async function iphone() {
+  const { b, p } = onPhone({ kept: chosen }), w = woken([], 0, b), tried = (title: string) => w.did.filter(d => d.endsWith(` ${title}`) && !d.startsWith("shows")).length;
+  p.list = w.list;
+  return { b, p, w, tried, told: () => p.asked.flatMap(a => (a.body.left ? [a.body.left] : [])).at(-1), opens: async () => { const t = await b.open(state([question("red")])); await b.flush(); return t; } };
+}
+test("opening the page on a phone closes every line that only told of settled ones, from before or now, and neither what is open nor the trial", async () => {
+  const { b, w, told, opens } = await iphone();
+  // The program is what marks a line, and the page has to know it by that.
+  await w.push(JSON.stringify({ ...LINE, n: "line" }));
+  for (const [title, n] of [["Settled", "old 1"], ["Settled", "old 2"], ["3 settled", "shown by the old program after the update"]] as const) await w.before(title, { place: LINE.place, what: [], n });
+  for (const say of [about("Blue", "blue"), about("Red", "red"), about("Settled", "red", "named so"), TRIAL]) await w.push(JSON.stringify(say));
+  // All came at once, so the program was refused all along, and the page finds them all.
+  expect(w.standing()).toHaveLength(8);
+  await b.pass(31_000);
+  await opens();
+  expect(w.standing()).toEqual(["Red", "Settled", TRIAL.title]);
+  expect(told()).toEqual(["Red", "named so", "trial"]);
+});
+test("what the phone refused to close for its youth the page closes half a minute later, without news", async () => {
+  const { b, w, tried, opens } = await iphone();
+  await w.push(JSON.stringify(about("Blue", "blue")));
+  await b.pass(5000);
+  const t = await opens();
+  expect([w.standing(), tried("Blue")]).toEqual([["Blue"], 1]);
+  await b.pass(15_000);
+  await w.push(JSON.stringify({ ...LINE, n: "line" })); // Its own time begins later than the first one's.
+  t.hears(state([question("red")]));
+  await b.flush();
+  expect(w.standing()).toEqual(["Blue", LINE.title]);
+  await b.pass(33_000);
+  expect(w.standing()).toEqual([]);
+});
+test("the page doesn't go on trying when a phone never closes one", async () => {
+  const { b, w, p, tried, opens } = await iphone();
+  await w.push(JSON.stringify(about("Blue", "blue")));
+  w.shown[0]!.at = Infinity;
+  await opens();
+  await b.pass(33_000);
+  expect(tried("Blue")).toBe(2);
+  const asked = p.asked.length;
+  await b.pass(3600_000);
+  expect([tried("Blue"), p.asked.length]).toEqual([2, asked]);
+});
+test("the settings say on an iPhone that the silent notification stays, and on Android that it takes itself away", async () => {
+  const noDom = useDom(), says = async (userAgent: string) => {
+    const { b } = onPhone({ kept: chosen, userAgent }), t = await b.open(state()), box = Object.assign(element("dialog"), { open: false, showModal() {}, close() {} });
+    settings(box, { calling: t.alarm, talk: { ways: () => [], now: () => "", choose() {} }, ask: () => Promise.reject(Error("not here")) })();
+    await b.flush(); // It draws the rest once it was refused the file.
+    return within(box).filter(e => e.localName === "fieldset").map(wordsIn).find(words => words.includes("Settled elsewhere"))!;
+  };
+  try {
+    const [apple, android] = [await says(IPHONE), await says(ANDROID)];
+    expect([apple, android].map(words => words.includes("leaves one silent notification"))).toEqual([true, false]);
+  } finally { noDom(); }
 });
