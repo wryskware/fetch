@@ -1,7 +1,7 @@
 // What to call the user for, and in which words. Only rules, which touch nothing of the page, so that they can be tried by themselves; `alarm.js` does it.
 
 /** How it is before anything was chosen: both ways are off. */
-export const FIRST = { notify: false, sound: false, questions: true, work: false, briefs: false };
+export const FIRST = { notify: false, sound: false, questions: true, work: false, briefs: false, clear: true };
 /** The choices as the browser kept them. What is missing or odd is as it is at first. */
 export function choicesFrom(kept) {
   let v = null;
@@ -9,15 +9,17 @@ export function choicesFrom(kept) {
   return Object.fromEntries(Object.entries(FIRST).map(([k, normal]) => [k, typeof v?.[k] === "boolean" ? v[k] : normal]));
 }
 
-/** All in the page's state that could call: { id, kind, topic, chat, text, at }. `chat` is where it stands besides the main chat; an act that waits for a
+/** All in the page's state that could call: { id, kind, topic, chat, text, at }. A question the user read as a planner wrote it doesn't, nor a snoozed card; once its time is up it calls again, `told` as another. `chat` is where it stands besides the main chat; an act that waits for a
  * yes, and a brief, stand in that one only. */
 export function callers(view) {
   if (!view) return [];
-  const known = id => view.topics.some(t => t.id === id), at = id => (known(id) ? id : "");
+  const known = id => view.topics.some(t => t.id === id), at = id => (known(id) ? id : ""), cards = view.reports ?? [], put = new Set(cards.filter(r => r.later || r.back).map(r => r.id));
+  const kind = r => (r.urgent ? "urgent" : "report");
   return [
     ...view.holds.map(h => ({ id: h.id, kind: "hold", topic: at(h.topic), chat: at(h.in), text: h.why, at: 0 })),
-    ...view.queue.map(q => ({ id: q.id, kind: "question", topic: at(q.topic), chat: at(q.topic), text: q.question, at: 0 })),
-    ...view.main.entries.filter(e => !e.gone && (e.who === "report" || (e.who === "fetch" && e.brief))).map(e => ({ id: e.id, kind: e.who === "fetch" ? "brief" : e.urgent ? "urgent" : "report", topic: at(e.topic), chat: e.who === "fetch" ? "" : at(e.topic), text: e.text, at: e.at })),
+    ...view.queue.filter(q => !q.later && (!q.read || q.back)).map(q => ({ id: q.id, kind: "question", topic: at(q.topic), chat: at(q.topic), text: q.question, at: 0, ...(q.back && { told: `${q.id} ${q.back}` }) })),
+    ...cards.filter(r => r.back && !r.later).map(r => ({ id: r.id, kind: kind(r), topic: at(r.topic), chat: at(r.topic), text: r.text, at: r.back, told: `${r.id} ${r.back}` })),
+    ...view.main.entries.filter(e => !e.gone && !put.has(e.id) && (e.who === "report" || (e.who === "fetch" && e.brief))).map(e => ({ id: e.id, kind: e.who === "fetch" ? "brief" : kind(e), topic: at(e.topic), chat: e.who === "fetch" ? "" : at(e.topic), text: e.text, at: e.at })),
   ];
 }
 const ASKS = new Set(["question", "hold"]);
@@ -32,13 +34,15 @@ export const seenIn = (x, chat) => chat === x.chat || (!chat && x.kind !== "hold
  * that changed. */
 export function arrived(before, now) {
   if (!before) return [];
-  const had = new Set(callers(before).map(x => x.id));
-  return callers(now).filter(x => !had.has(x.id) && (ASKS.has(x.kind) || x.at >= before.main.floor));
+  // One that is no longer snoozed is only new when time brought it back.
+  const had = new Set(callers(before).map(x => x.id)), slept = new Set((before.reports ?? []).filter(r => r.later).map(r => r.id));
+  return callers(now).filter(x => !had.has(x.id) && (x.told || !slept.has(x.id)) && (ASKS.has(x.kind) || x.at >= before.main.floor));
 }
-/** Those that still stand: a question that was settled doesn't. */
+/** Those that still stand: a question that was settled doesn't, and nothing that was snoozed. */
 export function standing(list, view) {
-  const open = new Set([...view.queue, ...view.holds].map(x => x.id));
-  return list.filter(x => !ASKS.has(x.kind) || open.has(x.id));
+  const open = new Set([...view.queue.filter(q => !q.later), ...view.holds].map(x => x.id));
+  const put = new Set((view.reports ?? []).filter(r => r.later).map(r => r.id));
+  return list.filter(x => (ASKS.has(x.kind) ? open.has(x.id) : !put.has(x.id)));
 }
 
 /** Whether a notification has done its work: all it asked is settled, or it asked nothing and `looks` shows all of it. */

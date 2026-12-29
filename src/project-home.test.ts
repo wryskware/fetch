@@ -44,7 +44,7 @@ test("a file from the version before keeps its projects, which have no home yet"
   const path = join(mkdtempSync(join(tmpdir(), "fetch-v1-")), "fetch.db");
   new Db(path).file.close();
   const file = new Database(path);
-  file.exec("alter table agent drop column subject; alter table agent drop column began; alter table agent drop column over; alter table launch drop column subject; alter table launch drop column began; alter table delivery drop column sender; alter table delivery drop column auto; alter table project drop column home; pragma user_version = 1; insert into project(id, name, folders) values ('p', 'Lake', '[\"/w/lake\"]')");
+  file.exec("drop index point_topic; drop table point; alter table topic drop column kind; alter table question drop column held; alter table question drop column note; alter table question drop column rests; alter table launch drop column pid; alter table launch drop column what; alter table launch drop column card; alter table launch drop column told; alter table launch drop column path; alter table agent drop column subject; alter table agent drop column began; alter table agent drop column over; alter table launch drop column subject; alter table launch drop column began; alter table delivery drop column sender; alter table delivery drop column auto; alter table project drop column home; pragma user_version = 1; insert into project(id, name, folders) values ('p', 'Lake', '[\"/w/lake\"]')");
   file.close();
   expect(new Store(path).projects()).toEqual([{ id: "p", name: "Lake", folders: ["/w/lake"], home: "" }]);
 });

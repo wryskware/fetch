@@ -30,6 +30,7 @@ if (flag("--demo") === live || args.some((a, n) => !known.includes(a) && args[n 
 const { Store } = await import("./store/store");
 const { Fetch } = await import("./fetch");
 const { pageKey, serve } = await import("./server");
+const { tailscaleName } = await import("./devices");
 const root = join(import.meta.dir, "..");
 /** Started by the Fetch it takes the place of. */
 const again = process.env.FETCH_AGAIN === "1";
@@ -47,20 +48,24 @@ async function world() {
   const { CorgiAgents } = await import("./agents/agents");
   const { corgiRunner } = await import("./agents/corgi");
   const { askOnce } = await import("./assistant/once");
+  const { readEarlier } = await import("./earlier");
+  const { readFinished } = await import("./finished");
   const { sortWords } = await import("./reader");
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const store = new Store(databaseIn(dir));
   await moveOver(store);
-  const agents = new CorgiAgents({ store, settings: () => settings.now(), ownPane, state: dir }), quiet = flag("--quiet");
+  const agents = new CorgiAgents({ store, settings: () => settings.now(), ownPane, state: dir, log }), quiet = flag("--quiet");
   if (quiet) {
     const no = async () => ({ ok: false as const, why: "this Fetch only looks" });
-    Object.assign(agents, { deliver: async () => {}, start: no, stop: no, restart: no, shut: async () => ({ gone: 0, stay: [] }), go: no });
+    Object.assign(agents, { listen: () => {}, deliver: async () => {}, start: no, stop: no, restart: no, shut: async () => ({ gone: 0, stay: [] }), go: no });
   }
   const corgi = corgiRunner(process.env, 5000);
   let row: Promise<unknown> = Promise.resolve();
   return {
     store, agents, file: settings, settings: () => settings.now(), assistant: { now: () => settings.now().assistant, set: (a: string) => void settings.setAssistant(a) }, notice: () => settings.error,
     sort: quiet ? undefined : (w: Parameters<typeof sortWords>[1], signal: AbortSignal) => { const m = settings.now().reader ?? settings.now().assistant; return sortWords(q => askOnce({ ...q, ...m, signal, cwd: join(dir, "reader") }), w); },
+    earlier: quiet ? undefined : (r: Parameters<typeof readEarlier>[1], signal: AbortSignal) => { const m = settings.now().summary; return m && readEarlier(q => askOnce({ ...q, ...m, signal, cwd: join(dir, "reader") }), r); },
+    finished: quiet ? undefined : (t: Parameters<typeof readFinished>[1], signal: AbortSignal) => { const m = settings.now().reader ?? settings.now().assistant; return readFinished(q => askOnce({ ...q, ...m, signal, cwd: join(dir, "reader") }), t); },
     readable: (paths: string[]) => paths.filter(readable),
     async sources(signal: AbortSignal) {
       const outside = { store, live: () => agents.now(), news: (n: News) => fetch.wakes.add(n), over: (key: string) => fetch.wakes.over(key), log, signal }, { labd } = await import("./sources/labd"), { web } = await import("./sources/web"), { whistle } = await import("./sources/whistle");
@@ -97,15 +102,21 @@ catch (e) { console.error(`Fetch can't start. ${(e as Error).message}`); process
 
 let page: ReturnType<typeof serve>;
 const fetch = new Fetch({
-  store: w.store, agents: w.agents, dir, settings: w.settings, sort: w.sort, readable: w.readable, briefEveryMs: "briefEveryMs" in w ? (w.briefEveryMs as number) : undefined,
+  store: w.store, agents: w.agents, dir, settings: w.settings, sort: w.sort, earlier: w.earlier, finished: w.finished, readable: w.readable, briefEveryMs: "briefEveryMs" in w ? (w.briefEveryMs as number) : undefined,
   chats: { tools: () => `http://127.0.0.1:${page.server.port}/assistant`, ...("open" in w && { open: w.open as never }),
     log: v => { try { appendFileSync(join(dir, "turns.jsonl"), JSON.stringify(v) + "\n", { mode: 0o600 }); } catch {} } },
 });
+if (live && !flag("--quiet")) {
+  const { Copies } = await import("./copies");
+  fetch.copies = new Copies({ dir, settings: () => w.settings().copies, needed: () => fetch.showing(), now: () => Date.now(), log, changed: () => fetch.changed() });
+}
 const updates = live ? new (await import("./updates")).Updates({ root, check: tryNew, idle: () => fetch.idle(), replace, changed: () => fetch.changed() }) : undefined;
+/** A Fetch that only looks changes nothing in its folder either. */
+const upstream = live && !flag("--quiet") ? new (await import("./upstream")).Upstream({ root, from: () => w.settings().updatesFrom, now: () => Date.now(), log, changed: () => fetch.changed() }) : undefined;
 const changes = live ? new Changes(w.store, join(root, "CHANGES.md")) : undefined;
 // The port is also what keeps a second Fetch off the same conversation.
 for (let tries = again ? 20 : 1; ; tries--) {
-  try { page = serve(fetch, { key: pageKey(dir), port, mode: live ? "live" : "demo", assistant: w.assistant, settings: w.file, updates, changes, notice: w.notice }); break; }
+  try { page = serve(fetch, { key: pageKey(dir), port, mode: live ? "live" : "demo", assistant: w.assistant, settings: w.file, updates, upstream, changes, notice: () => w.notice() || upstream?.trouble || "", nameAt: live ? tailscaleName : undefined, push: live ? { log } : undefined }); break; }
   catch (e) {
     if (tries > 1) { await Bun.sleep(150); continue; }
     console.error(`Fetch can't use port ${port}: it may be running already. (${(e as Error).message})`);
@@ -114,11 +125,11 @@ for (let tries = again ? 20 : 1; ; tries--) {
 }
 if (live) chmodSync(dir, 0o700);
 fetch.start();
-const over = new AbortController(), stopUpdates = updates?.start();
+const over = new AbortController(), stopUpdates = updates?.start(), stopUpstream = upstream?.start();
 if ("sources" in w) await (w.sources as (s: AbortSignal) => Promise<void>)(over.signal);
 
 const row = new Row(), tally = () => {
-  const says = row.says(fetch.queue().length + fetch.holds().length, page.calls());
+  const says = row.says(fetch.asking().length + fetch.holds().length, page.calls());
   if (says) (w as { tally?: (says: string[]) => void }).tally?.(says);
 };
 fetch.on(p => { if (p === "kept") tally(); });
@@ -129,6 +140,8 @@ async function close() {
   gone = true;
   over.abort();
   stopUpdates?.();
+  stopUpstream?.();
+  page.close();
   page.server.stop(true);
   await fetch.close();
   w.agents.close();

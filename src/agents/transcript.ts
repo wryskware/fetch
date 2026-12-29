@@ -9,7 +9,7 @@ import type { Env } from "./corgi";
 export interface Said { text: string; at: number; ended?: boolean }
 /** What a session ran on. */
 export interface Ran { model: string; effort: string }
-interface Kind { find(session: string, env: Env): string; said(v: any): Said | null; /** Something else the agent did, such as a call. */ did?(v: any): boolean; ran(v: any): Ran | null; /** The files a line says were changed. */ wrote?(l: string): string[]; /** What stands in every line either of them can use. */ mark: RegExp }
+interface Kind { find(session: string, env: Env): string; said(v: any): Said | null; /** Something else the agent did, such as a call. */ did?(v: any): boolean; ran(v: any): Ran | null; /** What the turn read and wrote, in tokens: so much the next one reads again. */ tokens?(v: any): number | null; /** The files a line says were changed. */ wrote?(l: string): string[]; /** What stands in every line either of them can use. */ mark: RegExp }
 
 const at = (v: unknown) => Date.parse(String(v)) || 0;
 const texts = (content: unknown, type: string) => (Array.isArray(content) ? content.filter(b => b?.type === type && typeof b.text === "string").map(b => b.text).join("\n").trim() : "");
@@ -26,6 +26,7 @@ const KINDS: Record<string, Kind> = {
     did: v => v.type === "assistant" && !v.isSidechain && v.message?.model !== "<synthetic>",
     said: v => (v.type === "assistant" && !v.isSidechain && v.message?.model !== "<synthetic>" ? text(texts(v.message?.content, "text"), v.timestamp, v.message.stop_reason === "end_turn") : null),
     ran: v => (v.type === "assistant" && !v.isSidechain && v.message?.model && v.message.model !== "<synthetic>" ? { model: v.message.model, effort: v.effort ?? "" } : null),
+    tokens: v => { const u = v.type === "assistant" && !v.isSidechain && v.message?.model !== "<synthetic>" && v.message?.usage; return u ? ["input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens"].reduce((n, k) => n + (Number(u[k]) || 0), 0) || null : null; },
     wrote: l => (/"(?:file|notebook)_path"/.test(l) && l.includes('"type":"assistant"') ? (JSON.parse(l).message?.content ?? []).flatMap((b: any) => (b?.type === "tool_use" && /^(Edit|Write|NotebookEdit)$/.test(b.name) ? [b.input?.file_path ?? b.input?.notebook_path] : [])).filter((p: unknown) => typeof p === "string") : []),
   },
   codex: {
@@ -99,6 +100,12 @@ export class Transcripts {
     if (after) delete said?.ended;
     this.last.set(path, { size: s.size, time: s.mtimeMs, said });
     return said;
+  }
+
+  /** How much a session holds, 0 when its program doesn't say. */
+  async tokens(provider: string, path: string): Promise<number> {
+    const kind = KINDS[provider], size = (await stat(path).catch(() => null))?.size ?? 0;
+    return (kind?.tokens && size && (await fromEnd(path, size, kind.mark, kind.tokens).catch(() => null))) || 0;
   }
 
   /** The files it changed lately, the last one first. What it did through a shell can't be told. */

@@ -5,13 +5,17 @@ import { cut } from "../assistant/picture";
 import { HOWS, subjectOf, want } from "../crew";
 import { keepPicture, pictureType, picturesIn, shownIn } from "../pictures";
 import type { Store } from "../store/store";
+import * as over from "../oversee";
+import { asText, finish, go as giveGo, goesOn, isPlan, nameOf, news, pieceOn, pieces, points, saidGo, saw, tooLong, write, type Line } from "../plan";
 import { already, MOST_WAITS, runOf, same, unwait, wait, waitsIn } from "../waits";
-import type { Agent, Delivery, Id, Message, Offer, Option, Pick, Question, Step, Task } from "../store/types";
+import { allDone, isRun, type Agent, type Delivery, type Id, type Message, type Offer, type Option, type Pick, type Question, type Step, type Task } from "../store/types";
 
 export type Out = { ok: true; text: string } | { ok: false; why: string };
 type Input = Record<string, unknown>;
 
 const DAY = 1440, LONG = 4000, TITLE = 80, BRIEF = 2000;
+/** A task of an agent's that has not moved for this long may be one it forgot to end. */
+const LEFT_MS = 36e5;
 const PICTURES = [".png", ".jpg", ".jpeg", ".gif", ".webp"];
 /** A bigger picture is shown from where it is. */
 const BIG = 32e6;
@@ -47,13 +51,14 @@ export class Desk {
       if (priority === "high" && !blocks && kind !== "approval") bad("high needs blocks: what cannot go on until the user answers");
       const ships = i.ships_unless === true;
       if (ships && (kind !== "look" || !pick)) bad("ships_unless is only for a look call with a pick you already went ahead with");
-      const r = s.ask(me.id, { kind, text, options, pick, urgent: priority === "high" || kind === "approval", blocks, follows, offer: this.offer(i), ships, ...this.attached(i) });
-      return r.ok ? ok(`Filed card ${r.id}. The user's answer comes as a message beginning [card ${r.id}]; don't wait for it.`) : r;
+      const r = over.ask(s, me.id, { kind, text, options, pick, urgent: priority === "high" || kind === "approval", blocks, follows, offer: this.offer(i), ships, ...this.attached(i) });
+      return !r.ok ? r : ok(r.first ? `Filed card ${r.id}. The planner of your plan sees it first and answers when the user has decided that there already; else the user gets it. The answer comes as a message beginning [card ${r.id}]; don't wait for it.`
+        : `Filed card ${r.id}. The user's answer comes as a message beginning [card ${r.id}]; don't wait for it.`);
     }
     if (name === "report_to_user") {
       const text = long(str(i, "text"), "the report") || bad("text is missing");
-      const r = s.report(me.id, { text, urgent: this.priority(i) === "high", offer: this.offer(i), ...this.attached(i) });
-      return r.ok ? ok(`Filed report ${r.id}. Nothing waits on it; if the user replies, it comes as a message beginning [card ${r.id}].`) : r;
+      const r = over.report(s, me.id, { text, urgent: this.priority(i) === "high", offer: this.offer(i), ...this.attached(i) });
+      return !r.ok ? r : r.plan ? ok(`Filed report ${r.id}. Your topic is a piece of a plan, so its planner reads it and brings the user what of it they should see. When your piece is finished, say so with tell_agent, finished: true.`) : ok(`Filed report ${r.id}. Nothing waits on it; if the user replies, it comes as a message beginning [card ${r.id}].`);
     }
     if (name === "reply_on_card") {
       const id = this.id(i), text = long(str(i, "text"), "the reply") || bad("text is missing"), options = this.options(i), pick = this.pick(i, options);
@@ -84,6 +89,8 @@ export class Desk {
     if (name === "wait") return this.wait(i, me);
     if (name === "tell_agent") return this.tell(i, me);
     if (name === "second_agent") return this.second(i, me);
+    if (name === "plan") return this.plan(i, me);
+    if (name === "oversee") return this.oversee(i, me);
     return { ok: false, why: `there is no tool ${name}` };
   }
 
@@ -124,16 +131,32 @@ export class Desk {
     if (end && !["done", "dropped", "failed"].includes(end)) bad("end is done, dropped or failed");
     if (waits && !["user", "agent", "job", "time", "nothing"].includes(waits)) bad("waits_on is user, agent, job, time or nothing");
     if (waits && waits !== "nothing" && !why) bad("say with waits_for what it waits for, in a few words");
-    const mine = s.tasks().filter(t => t.agent === me.id && t.source === "agent"), id = str(i, "id"), old = id ? s.task(id) : mine.find(t => t.title === title) ?? (title ? undefined : mine.at(-1));
+    const ticked = s.tickedOff(me.id), mine = [...s.tasks(), ...ticked].filter(t => t.agent === me.id && t.source === "agent").sort((a, b) => a.created - b.created), id = str(i, "id"), old = id ? s.task(id) : mine.find(t => t.title === title) ?? (title ? undefined : mine.at(-1));
     if (why && !waits && !old?.waits) bad("say with waits_on who or what it waits for");
     if (id && old?.agent !== me.id) bad(`you have no task ${id}`);
+    // An end without a name means the newest one. When that has ended already, an older one is not meant.
+    const newest = end && !id && !title ? s.newestOf(me.id) : null;
+    if (newest?.ended && !ticked.some(t => t.id === newest.id)) return { ok: true, text: `Task ${newest.id}, "${newest.title}", has ended already.${mine.filter(t => !t.ended).map(t => ` "${t.title}" (${t.id}) is still open: to end it, give its id.`).join("")}` };
+    if (old?.ended && old.how === end && !ticked.some(t => t.id === old.id) && ["title", "steps", "now", "waits_on", "waits_for"].every(k => i[k] === undefined)) return { ok: true, text: `Task ${old.id}, "${old.title}", has ended already.` };
+    if (!old && end && !title) return { ok: true, text: "You have no open task. One whose steps are all done ends by itself after a while." };
     if (!old && !title) bad("title is missing: what you are doing, in a few words");
-    const r = s.setTask(old ? { id: old.id } : { source: "agent" }, { topic: old?.topic || me.topic, agent: me.id, ...(title && { title: long(title, "title", 120) }), ...(i.steps !== undefined && { steps: steps(strs(i, "steps")) }), ...(i.now !== undefined && { now: long(str(i, "now"), "now", 300) }),
-      ...(why && !waits && old?.waits && { waits: { ...old.waits, why } }), ...(waits && { waits: waits === "nothing" ? null : { on: waits === "user" ? "you" : (waits as "agent" | "job" | "time"), why } }) });
+    const patch = { topic: old?.topic || me.topic, agent: me.id, ...(title && { title: long(title, "title", 120) }), ...(i.steps !== undefined && { steps: steps(strs(i, "steps")) }), ...(i.now !== undefined && { now: long(str(i, "now"), "now", 300) }),
+      ...(why && !waits && old?.waits && { waits: { ...old.waits, why } }), ...(waits && { waits: waits === "nothing" ? null : { on: waits === "user" ? "you" as const : (waits as "agent" | "job" | "time"), why } }) };
+    // One that Fetch ended by itself is its agent's still: what that says of it now counts.
+    if (old && ticked.some(t => t.id === old.id)) s.untick(old.id);
+    const r = s.setTask(old ? { id: old.id } : { source: "agent" }, patch);
     if (!r.ok) return r;
     if (end) s.endTask(r.id, end);
-    const t = s.task(r.id)!, done = t.steps.filter(x => x.done).length;
-    return { ok: true, text: `Task ${t.id}, "${t.title}"${t.steps.length ? `, ${done} of ${t.steps.length} steps` : ""}${end ? `: ${end}` : ""}.${!end && ["agent", "job", "time"].includes(waits) && !waitsIn(s).some(w => w.agent === me.id) && !s.tasks({ topic: me.topic }).some(x => x.agent === me.id && x.source !== "agent" && x.source !== "checklist") ? " This only shows it. For Fetch to look after it and wake you, use `wait`." : ""}` };
+    // What the assistant noted stands in only until the agent keeps a task itself. Both side by side would be the same work twice.
+    const notes = old ? [] : s.tasks({ topic: me.topic }).filter(x => x.source === "fetch" && (x.agent ? x.agent === me.id : !me.subject));
+    for (const x of notes) s.endTask(x.id, "dropped");
+    const t = s.task(r.id)!, done = t.steps.filter(x => x.done).length, more: string[] = [];
+    if (notes.length) more.push(`Fetch's assistant had noted ${notes.map(x => `"${x.title}"`).join(" and ")} for you until you keep a task yourself; that is gone now. What of it is other work, still to do, file as a task of its own.`);
+    if (!t.ended && !t.waits && allDone(t)) more.push("Every step is done: end it, or say what it waits for.");
+    // One left open would stand there for good, so its agent hears of it when it begins or ends something else.
+    const rest = old && !end ? [] : s.tasks().filter(x => x.agent === me.id && x.id !== t.id && !isRun(x) && !x.waits && s.clock() - x.moved > LEFT_MS);
+    if (rest.length) more.push(`Still open from before: ${rest.map(x => `"${x.title}" (${x.id})`).join(", ")}. If one is over, end it with its id; if it waits, say for what.`);
+    return { ok: true, text: `Task ${t.id}, "${t.title}"${t.steps.length ? `, ${done} of ${t.steps.length} steps` : ""}${end ? `: ${end}` : ""}.${!end && ["agent", "job", "time"].includes(waits) && !waitsIn(s).some(w => w.agent === me.id) && !s.tasks({ topic: me.topic }).some(x => x.agent === me.id && x.source !== "agent" && x.source !== "checklist") ? " This only shows it. For Fetch to look after it and wake you, use `wait`." : ""}${more.map(x => ` ${x}`).join("")}` };
   }
   private wait(i: Input, me: Agent): Out {
     const s = this.store, over = str(i, "over"), what = long(str(i, "for").replace(/\s+/g, " "), "for", 80), file = str(i, "file"), line = str(i, "line"), run = str(i, "run"), other = str(i, "topic"), mine = waitsIn(s).filter(w => w.agent === me.id);
@@ -160,9 +183,14 @@ export class Desk {
       run && !runOf(s, run) ? ` It doesn't know a run ${run} yet, and tells you if none shows in five minutes.` : ""}` };
   }
   /** The others on this agent's topic that words can go to: those whose part is over too, since they still know about it. */
-  private beside(me: Agent) { return this.store.agentsOn(me.topic).filter(a => a.id !== me.id && a.provider !== "web").sort((a, b) => b.seen - a.seen); }
+  private beside(me: Agent) { return this.store.workersOn(me.topic).filter(a => a.id !== me.id).sort((a, b) => b.seen - a.seen); }
   private tell(i: Input, me: Agent): Out {
-    const s = this.store, words = long(str(i, "words"), "words") || bad("words is missing"), done = i.finished === true, to = done ? "first" : str(i, "to") || (me.subject ? "first" : ""), all = this.beside(me), parts = all.filter(a => a.subject), is = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+    const s = this.store, words = long(str(i, "words"), "words") || bad("words is missing"), done = i.finished === true;
+    if (done && !me.subject && pieceOn(s, me.topic)) {
+      const r = finish(s, me.topic, words, me.id);
+      return r.ok ? { ok: true, text: "Noted. The planner holds it against the plan now, and tells you when something is missing. End your turn; pieces that wait for this one begin after that." } : r;
+    }
+    const to = done ? "first" : str(i, "to") || (me.subject ? "first" : ""), all = this.beside(me), parts = all.filter(a => a.subject), is = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
     if (done && !me.subject) bad("finished is for an agent with a part of the topic. The topic is yours: end your task, and tell the user with report_to_user");
     const names = [...(me.subject ? ["first"] : []), ...parts.map(a => `"${a.subject}"`)].join(", ");
     if (!to) bad(names ? `to is missing. On your topic: ${names}` : "nobody else is on your topic");
@@ -183,10 +211,65 @@ export class Desk {
   }
   private second(i: Input, me: Agent): Out {
     const s = this.store, subject = subjectOf(str(i, "subject")) || bad("subject is missing: that part in two to five plain words"), words = long(str(i, "words"), "words") || bad("words is missing: what the other agent needs to know to do it"), how = HOWS.find(h => h === (str(i, "how") || "fresh")) ?? bad(`how is ${HOWS.join(" or ")}`);
+    if (isPlan(s.topic(me.topic))) bad("a planning thread has its planner alone. Work goes into pieces, which the user hands off");
     if (me.subject) bad("you have a part of this topic yourself. Tell the first agent with tell_agent what could be split off");
     if (this.beside(me).some(a => !a.over && a.subject.toLowerCase() === subject.toLowerCase())) bad(`another agent has "${subject}" already: reach it with tell_agent`);
     want(s, { agent: me.id, subject, how, words, at: s.clock() });
     return { ok: true, text: `Fetch starts an agent on “${subject}” and sends you a message when it is there, or why not. Go on with the rest of your work.` };
+  }
+  /** The planner's own: writes the plan, and hands pieces off when the user said so. */
+  private plan(i: Input, me: Agent): Out {
+    const s = this.store, id = me.topic, lines = (k: string): Line[] => {
+      const v = i[k];
+      if (v === undefined || v === null) return [];
+      if (!Array.isArray(v) || !v.every(x => x && typeof x === "object" && !Array.isArray(x))) return bad(`${k} must be a list of lines, each with its text`);
+      return v.map(x => { const at = (f: string) => (x[f] === undefined || x[f] === null ? undefined : str(x, f)); return { id: at("id"), text: at("text"), why: at("why"), ...(typeof x.asking === "boolean" && { asking: x.asking }), done: at("done"), brief: at("brief"), goes: at("goes_to"), behind: at("after"), runner: at("runner") }; });
+    };
+    if (!isPlan(s.topic(id))) bad("this session is no planner. An agent reads the plan its piece is from with the topic tool");
+    const w = { title: str(i, "title"), goal: str(i, "goal"), decided: lines("decided"), open: lines("open"), piece: lines("pieces"), parked: lines("parked"), drop: strs(i, "drop") }, start = strs(i, "start"), gave = str(i, "go") ?? "", touches = strs(i, "touches");
+    // A session from before there was "by" has only go for them.
+    const named = /^(by\s+)?D\d+([\s,]+(and\s+)?D\d+)*$/i.test(gave.trim()), words = named ? "" : gave, by = named ? gave.match(/D\d+/gi)! : strs(i, "by");
+    if (start.length ? !words === !by.length : words || by.length) bad("start goes with one of two: go, the user's own words that say yes, or by, the decisions that cover these pieces once the user said yes to work in this thread before");
+    const heard = news(s, id), whole = () => { saw(s, id); return [heard, asText(s, id), tooLong(s, id)].filter(Boolean).join("\n\n"); };
+    const r = write(s, id, w);
+    // What was refused may rest on something it hasn't seen.
+    if (!r.ok) return { ok: false, why: `${r.why}. Nothing was written.\n\nThe plan as it is now:\n\n${whole()}` };
+    let said = "";
+    if (start.length) {
+      const them = start.map(n => pieces(s, id).find(p => nameOf(p).toLowerCase() === n.trim().toLowerCase()) ?? bad(`there is no piece ${n} in the plan. Nothing was started`)), ids = them.map(p => p.id), theirs = words ? saidGo(s, id, words, them) : null, own = theirs ? null : goesOn(s, id, them, by);
+      const gone = theirs ? (theirs.ok ? giveGo(s, id, ids, "", theirs.from) : theirs) : own!.ok ? giveGo(s, id, ids, own!.by) : own!;
+      if (!gone.ok) return { ok: false, why: `Nothing was started: ${gone.why}.` };
+      said = `Handed off: ${them.map(nameOf).join(", ")}. Each begins as soon as nothing it waits for is left, and a line in the talk says so.`;
+    }
+    if (touches.length) {
+      const t = over.touch(s, me, touches);
+      // What was written stands.
+      said = [said, t.ok ? `Told the agents of ${t.told.map(nameOf).join(", ")} what changed; a line in the talk says so.` : `Nobody was told: ${t.why}.`].filter(Boolean).join(" ");
+    }
+    // The others at work have the plan as it was when they began.
+    const late = r.lines.length || w.drop.length || w.goal ? over.unaware(s, id) : [];
+    if (late.length) said = [said, `${late.map(nameOf).join(", ")} ${late.length === 1 ? "is" : "are"} at work with the plan as it was before. Where this changes the work, name the piece in touches: then its agent hears it at once.`].filter(Boolean).join(" ");
+    return { ok: true, text: [said, whole()].filter(Boolean).join("\n\n") };
+  }
+  /** The planner's own as well: what it does about the work of the pieces. */
+  private oversee(i: Input, me: Agent): Out {
+    const s = this.store, card = str(i, "card"), piece = str(i, "piece"), how = str(i, "how"), words = long(str(i, "words"), "words"), by = str(i, "by"), option = str(i, "option");
+    if (!isPlan(s.topic(me.topic))) bad("this session is no planner");
+    if (!card === !piece) bad("give one of card, for an agent's question, and piece, for its work");
+    if (card) {
+      if (how) bad("how goes with piece");
+      if (!by && option) bad("option goes with by, the decision that answers it. Without one, say in words what you would take");
+      const r = by ? over.answer(s, me, card, { by, option, words }) : over.passOn(s, me, card, words);
+      return !r.ok ? r : { ok: true, text: by ? "Answered, and a line in the talk says so, with the decision. The user can take it back there; then they are asked themselves." : "The user has it now, with your word on it." };
+    }
+    if (by || option) bad("by and option go with card");
+    if (how === "checked") {
+      const r = over.check(s, me, piece, words);
+      return !r.ok ? r : { ok: true, text: r.left ? "Noted, with a line in the talk. Pieces that waited for it begin." : "Noted, with a line in the talk. That was the last piece. Hold the whole against the goal, and tell the user with one report_to_user what there is now, what they can try, and what is still open or parked." };
+    }
+    if (how === "back") { const r = over.back(s, me, piece, words); return r.ok ? { ok: true, text: "Its agent goes on with it, and a line in the talk says so. You hear when it says again that it is finished." } : r; }
+    if (how === "tell") { const r = over.tell(s, me, piece, words); return r.ok ? { ok: true, text: "On its way to its agent, with a line in the talk." } : r; }
+    return bad("how is checked, back or tell");
   }
   /** The list an agent's own program keeps for it. Each new list is a new task; one whose steps are all done has ended. */
   checklist(me: Agent, list: Step[], now = ""): Out {
@@ -205,7 +288,7 @@ export class Desk {
     const last = new Map<Id, Delivery>();
     for (const d of this.store.deliveriesTo(me.id)) last.set(d.card || d.message, d);
     return [...last].filter(([id, d]) => id && d.wants && d.state !== "failed" && (!only || only.includes(id)) && !this.store.onCard(id).some(m => m.who === "agent" && m.at >= d.created)
-      && !this.store.open().some(q => q.follows === id)).map(([id]) => id);
+      && !this.store.followed(id, d.created)).map(([id]) => id);
   }
   /** Its own session says these came in. */
   arrived(me: Agent, ids: Id[]) { for (const d of this.store.deliveriesTo(me.id)) if ((d.state === "sent" || d.state === "waiting") && ids.includes(d.card || d.message)) this.store.mark(d.id, "arrived"); }
@@ -214,7 +297,7 @@ export class Desk {
 
   private line(m: Message): string {
     const who = m.who === "you" ? "the user" : m.who === "fetch" ? "Fetch" : `agent ${m.agent}`, more = [...m.pictures.map(p => `Picture: ${p}`), ...m.files.map(f => `File: ${f}`)];
-    const text = m.kind === "settled" ? { answered: `answered ${[m.data.option, m.text].filter(Boolean).join(" — ")}`, closed: "closed it without an answer", withdrawn: "took it back" }[String(m.data.how)] : m.text;
+    const text = m.kind === "settled" ? { answered: `${m.data.rests ? `not asked, as the plan answered by “${m.data.rests}”: ` : "answered "}${[m.data.option, m.text].filter(Boolean).join(" — ")}`, closed: "closed it without an answer", withdrawn: "took it back" }[String(m.data.how)] : m.text;
     return [`${when(m.at)}, ${who}: ${text}`, ...more].join("\n  ");
   }
   card(id: Id): string {
@@ -227,9 +310,11 @@ export class Desk {
   }
   topic(id: Id, me: Agent): string {
     const s = this.store, t = s.topic(id)!, log = s.chat(id, { n: 400 }), notes = s.notes(id), open = s.open().filter(q => q.topic === id), told = log.filter(m => m.kind === "settled" || m.kind === "report" || m.kind === "said").slice(-20);
-    const from = t.from && s.topic(t.from);
+    const from = t.from && s.topic(t.from), piece = pieceOn(s, id);
     return [`Topic ${id}: ${t.title}${t.closed ? " (closed)" : ""}`, t.goal && `Done means: ${t.goal}`, t.status && `Now: ${t.status}`, t.next && `Next: ${t.next}`, from && `Grew out of ${from.id}: ${from.title}`, t.folder && `Folder: ${t.folder}`,
-      `Agents: ${s.agentsOn(id).map(a => { const is = [a.id === me.id && "you", a.over && "finished"].filter(Boolean).join(", "); return `${a.subject ? `“${a.subject}”` : a.name || a.id}${is && ` (${is})`}`; }).join(", ") || "none"}`,
+      `Agents: ${s.workersOn(id).map(a => { const is = [a.id === me.id && "you", a.over && "finished"].filter(Boolean).join(", "); return `${a.subject ? `“${a.subject}”` : a.name || a.id}${is && ` (${is})`}`; }).join(", ") || "none"}`,
+      isPlan(t) && `\nIt is a planning thread. Its plan:\n${asText(s, id)}`,
+      piece && `\nIt is a piece of the plan “${s.topic(piece.plan)?.title}” (${piece.plan}), as the plan is now:\n${asText(s, piece.plan, piece.id)}`,
       notes.length && `\nNotes:\n${notes.map(m => `- ${m.id}: ${m.text}`).join("\n")}`,
       open.length && `\nOpen questions:\n${open.map(q => `- ${q.id}${q.agent === me.id ? " (yours)" : ""}: ${q.asked.text}`).join("\n")}`,
       ...s.tasks({ topic: id }).map(k => `\nTask ${k.id}: ${k.title}\n${k.steps.map(x => `- [${x.done ? "x" : " "}] ${x.text}`).join("\n")}`),

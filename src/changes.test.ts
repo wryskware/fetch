@@ -173,7 +173,7 @@ test("the settings list every line under its day, also those that were put away"
   await v.away(["C", "B", "A"]);
   const box = Object.assign(element("dialog"), { open: false, showModal() {}, close() {} });
   const calling = { choices: {}, leave: () => "none", watch() {} };
-  settings(box, { calling, ask: (path: string) => (path === "/changes" ? v.p.json(path) : Promise.reject(Error("not here"))) })();
+  settings(box, { calling, talk: { ways: () => [], now: () => "", choose() {} }, ask: (path: string) => (path === "/changes" ? v.p.json(path) : Promise.reject(Error("not here"))) })();
   const news = within(box).find(e => e.localName === "details")! as Element & { open: boolean };
   news.open = true;
   news.fire("toggle");
@@ -182,6 +182,64 @@ test("the settings list every line under its day, also those that were put away"
   const seen = within(news).filter(e => e.localName === "h4" || e.localName === "li").map(e => (e.localName === "h4" ? (wordsIn(e).match(/\d+/g) ?? []).map(Number).sort((a, b) => a - b) : wordsIn(e)));
   // How a day is written is the browser's own; its number and its year are in it.
   expect(seen).toEqual([[22, 2026], "C. What C does.", "B. What B does.", [9, 2025], "A. What A does."]);
+});
+
+test("the settings show the ways to draw the main chat with the one it has now; another is chosen at a press, and one that doesn't fit can't be", () => {
+  const box = Object.assign(element("dialog"), { open: false, showModal() {}, close() {} }), chosen: string[] = [];
+  let now = "rows";
+  const way = (name: string, fits = true) => ({ name, label: `As ${name}`, says: `Draws ${name}`, key: "Alt+1", fits });
+  const talk = { ways: () => [way("rows"), way("lanes"), way("map", false)], now: () => now, choose(name: string) { chosen.push(name); now = name; } };
+  settings(box, { calling: { choices: {}, leave: () => "none", watch() {} }, talk, ask: () => Promise.reject(Error("not here")) })();
+  type Radio = Element & { checked?: boolean; disabled?: boolean; name?: string };
+  const radios = () => within(box).filter(e => e.localName === "input" && e.getAttribute("type") === "radio") as Radio[];
+  /** Each way by the words beside its button. */
+  const seen = () => radios().map(r => [["rows", "lanes", "map"].find(n => wordsIn(r.parent!).includes(`As ${n}`)), !!r.checked, !!r.disabled]);
+  expect(seen()).toEqual([["rows", true, false], ["lanes", false, false], ["map", false, true]]);
+  expect([...new Set(radios().map(r => r.name))]).toHaveLength(1); // so only one of them can be on
+  radios()[1]!.fire("change");
+  expect(chosen).toEqual(["lanes"]);
+  expect(seen()).toEqual([["rows", false, false], ["lanes", true, false], ["map", false, true]]);
+});
+
+/** Settings opened on a file that names this copy for new versions, with what is known of it. `sent` is what was asked for; a change is answered with `then`. */
+async function newVersions(updatesFrom: string, upstream: object | null, then: object = {}) {
+  const box = Object.assign(element("dialog"), { open: false, showModal() {}, close() {} }), sent: unknown[][] = [], runs = { model: "claude-one", effort: "low" };
+  const file = { file: "~/own.json", mark: "m1", broken: "", assistant: runs, reader: null, summary: null, agents: [{ name: "One", agent: "claude", ...runs, for: "" }], default: "One", planner: "", folders: [], relay: "", copies: { folder: "", days: 30 }, archiveDays: 3, adobeFonts: "", address: "", token: false, models: ["claude-one"], efforts: ["low"], copiesTrouble: "", devices: [], phone: null, updatesFrom, upstream };
+  settings(box, { calling: { choices: {}, leave: () => "none", watch() {} }, talk: { ways: () => [], now: () => "", choose() {} }, ask: async (...a: unknown[]) => { sent.push(a); return a.length > 1 ? { now: { ...file, mark: "m2", ...then } } : file; } })();
+  const field = () => box.querySelector('[data-f="updates"]') as (Element & { value: string }) | null;
+  await until("the settings are drawn", field);
+  return { sent, field: () => field()!, form: () => field()!.closest("form")!,
+    /** The line under the field, "" for none. */
+    line: () => { const next = field()!.closest("form")!.nextSibling as Element; return next.localName === "p" ? wordsIn(next) : ""; } };
+}
+
+test("the settings show where new versions come from, and saving sends what stands there then", async () => {
+  const s = await newVersions("computer.local:fetch", null, { updatesFrom: "laptop" });
+  expect([s.field().value, s.sent]).toEqual(["computer.local:fetch", [["/settings"]]]);
+  s.field().value = "laptop";
+  s.form().fire("submit");
+  await until("it is saved", () => s.sent.length > 1);
+  await settle();
+  expect(s.sent.slice(1)).toEqual([["/settings", { mark: "m1", change: { do: "updates", from: "laptop" } }]]);
+  expect(s.field().value).toBe("laptop");
+  s.field().value = "";
+  s.form().fire("submit");
+  await until("it is saved", () => s.sent.length > 2);
+  expect(s.sent[2]).toEqual(["/settings", { mark: "m2", change: { do: "updates", from: "" } }]);
+});
+
+test("under it stands when that copy was last reached, or that it wasn't and why, and nothing while there is nothing to say", async () => {
+  const at = new Date().setHours(0, 0, 0, 0), why = "ssh: <b>No</b> route to host", line = async (from: string, upstream: object | null) => (await newVersions(from, upstream)).line();
+  expect(await line("laptop", { reached: at, away: "" })).toBe("Last reached at 00:00.");
+  const both = await line("laptop", { reached: at, away: why });
+  expect(both).toContain("Last reached at 00:00.");
+  expect(both).toContain(why);
+  const never = await line("laptop", { reached: 0, away: why });
+  expect(never).toMatch(/^Not reached/);
+  expect(never).toContain(why);
+  expect(never).not.toContain("Last reached");
+  // Not looked yet, nobody looks, and no copy named.
+  for (const [from, upstream] of [["laptop", { reached: 0, away: "" }], ["laptop", null], ["", { reached: 0, away: "" }]] as const) expect([from, await line(from, upstream)]).toEqual([from, ""]);
 });
 
 // ---- our own list ----

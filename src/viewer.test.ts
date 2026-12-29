@@ -1,5 +1,5 @@
 // Zooming and moving a picture: the rules of its place, and what wheel, pointer and keys mean in its dialog. The dialog here is made up, with sizes and events but without a
-// browser: the layout, which element an event reaches, captured pointers and the keyboard's place are not covered.
+// browser: the layout, which element an event reaches, captured pointers, the end of a movement and the keyboard's place are not covered.
 import { afterAll, beforeAll, expect, test } from "bun:test";
 // @ts-expect-error the page is plain JavaScript, without types
 import * as page from "../web/viewer.js";
@@ -8,10 +8,10 @@ import { element, useDom } from "./testing/page-dom";
 interface Point { x: number; y: number }
 interface Place extends Point { z: number }
 interface Size { w: number; h: number }
-interface Picture { id: string; name: string }
-const { FITS, most, placed, wheeled, viewer } = page as {
+interface Picture { id: string; name: string; src?: string }
+const { FITS, most, placed, turns, wheeled, viewer } = page as {
   FITS: Place; most(shown: number, own: number): number; placed(at: Place, how: { from?: Point; to?: Point; by?: number }, room: Size, size: Size, max: number): Place;
-  wheeled(e: object): number; viewer(box: object): { look(list: Picture[], i: number): void; key(e: object): void };
+  turns(dx: number, speed: number, width: number): boolean; wheeled(e: object): number; viewer(box: object): { look(list: Picture[], i: number): void; key(e: object): void };
 };
 
 let end: () => void, resized: (() => void)[] = [];
@@ -25,38 +25,71 @@ afterAll(() => { end(); globalThis.addEventListener = listen; });
 const OWN: Record<string, Size> = { wide: { w: 2000, h: 1000 }, twin: { w: 2000, h: 1000 }, tall: { w: 1000, h: 2000 }, icon: { w: 100, h: 100 }, svg: { w: 0, h: 0 } };
 const wheel = (deltaY: number, more = {}) => ({ deltaY, deltaMode: 0, ctrlKey: false, ...more });
 
+/** All of a picture, in the middle of a window. */
+const whole = (id: string, win = { left: 20, top: 10, w: 1000, h: 600 }) => {
+  const own = OWN[id]!, k = Math.min(1, win.w / own.w, win.h / own.h), width = own.w * k, height = own.h * k, left = win.left + (win.w - width) / 2, top = win.top + (win.h - height) / 2;
+  return { left, right: left + width, top, bottom: top + height, width, height };
+};
+
+type Kind = "touch" | "pen" | "mouse";
+/** Opens these pictures at the first, all of them loaded. */
 function dialog(...ids: string[]) {
   const win = { left: 20, top: 10, w: 1000, h: 600 }, middle = () => ({ x: win.left + win.w / 2, y: win.top + win.h / 2 });
-  const part = (name: string) => { const e = element("div"); e.setAttribute("data-is", name); return Object.assign(e, { disabled: false, classList: { toggle() {}, add() {}, remove() {} } }); };
+  const part = (name: string) => { const e = element("div"); e.setAttribute("data-is", name); return Object.assign(e, { hidden: false, disabled: false, classList: { toggle() {}, add() {}, remove() {} } }); };
   const rect = (at: Point, w: number, h: number) => ({ left: at.x - w / 2, right: at.x + w / 2, top: at.y - h / 2, bottom: at.y + h / 2, width: w, height: h });
   const room = Object.assign(part("room"), { clientWidth: win.w, clientHeight: win.h, setPointerCapture() {}, getBoundingClientRect: () => rect(middle(), win.w, win.h) });
-  const img = Object.assign(part("shown") as ReturnType<typeof part> & { src: string }, { naturalWidth: 0, naturalHeight: 0, offsetWidth: 0, offsetHeight: 0, getBoundingClientRect() {
-    const said = (img.style as { transform?: string }).transform ?? "", [x, y, z] = said ? said.match(/-?\d[\d.]*(e-?\d+)?/g)!.map(Number) : [0, 0, 1], m = middle();
-    return rect({ x: m.x + x!, y: m.y + y! }, img.offsetWidth * z!, img.offsetHeight * z!);
-  } });
   const box = Object.assign(element("dialog"), { open: false, showModal() { box.open = true; }, close() { box.open = false; box.fire("close"); } });
-  const size = part("size"), out = part("out");
-  box.append(room, img, part("says"), size, part("in"), out, part("close"));
-  const large = viewer(box), tell = (what: string, e: object) => room.heard.get(what)!({ type: what, button: 0, preventDefault() {}, ...e });
-  const lay = () => {
-    const own = OWN[img.src.split("/").pop()!]!, w = own.w || 300, h = own.h || 150, k = Math.min(1, win.w / w, win.h / h);
-    Object.assign(img, { naturalWidth: own.w, naturalHeight: own.h, offsetWidth: w * k, offsetHeight: h * k });
+  // A new `src` has to load again. A hidden picture loads and knows its own size, but has no place on the page; neither has one that didn't load.
+  const picture = (name: string) => {
+    let src = "", loaded = false;
+    const own = () => OWN[src.split("/").pop()!]!, there = () => loaded && !e.hidden && box.open;
+    const fits = () => { const w = own().w || 300, h = own().h || 150, k = Math.min(1, win.w / w, win.h / h); return { w: w * k, h: h * k }; };
+    const e = Object.defineProperties(part(name), {
+      src: { get: () => src, set(v: string) { src = v; loaded = false; } },
+      naturalWidth: { get: () => (loaded ? own().w : 0) }, naturalHeight: { get: () => (loaded ? own().h : 0) },
+      offsetWidth: { get: () => (there() ? fits().w : 0) }, offsetHeight: { get: () => (there() ? fits().h : 0) },
+    }) as ReturnType<typeof part> & { src: string; readonly offsetWidth: number; readonly offsetHeight: number };
+    /** How far it is from the middle, and how many times larger. */
+    const at = () => { const said = (e.style as { transform?: string }).transform ?? "", [x = 0, y = 0, z = 1] = (said.match(/-?\d[\d.]*(e-?\d+)?/g) ?? []).map(Number); return { x, y, z }; };
+    const place = () => { const { x, y, z } = at(), m = middle(); return there() ? rect({ x: m.x + x, y: m.y + y }, e.offsetWidth * z, e.offsetHeight * z) : rect({ x: 0, y: 0 }, 0, 0); };
+    return Object.assign(e, { at, called: () => src.split("/").pop()!, waits: () => !!src && !loaded, load() { loaded = true; e.fire("load"); }, getBoundingClientRect: place });
   };
+  const three = ["before", "shown", "after"].map(picture), img = () => three.find(p => p.getAttribute("data-is") === "shown")!;
+  for (const p of three) p.hidden = p !== img();
+  const says = part("says"), size = part("size"), out = part("out"), back = part("back"), on = part("on");
+  room.append(...three);
+  box.append(room, says, size, part("in"), out, back, on, part("close"));
+  const large = viewer(box), tell = (what: string, e: object) => room.heard.get(what)!({ type: what, button: 0, preventDefault() {}, timeStamp: me.time, ...e });
   const me = {
-    box, size, out, middle, rect: () => img.getBoundingClientRect(), shown: () => img.src.split("/").pop(),
-    load() { lay(); img.fire("load"); },
-    look(...ids: string[]) { large.look(ids.map(id => ({ id, name: id })), 0); me.load(); },
+    box, size, out, back, on, middle, time: 1000, rect: () => img().getBoundingClientRect(), shown: () => img().called(), says: () => says.textContent, near: () => img().at().z,
+    sources: () => Object.fromEntries(three.map(p => [p.getAttribute("data-is"), p.src])),
+    /** Lets the pictures that still load come in, or only the one of this name. */
+    load(id?: string) { for (const p of three) if (p.waits() && (!id || p.called() === id)) p.load(); },
+    waits: () => three.filter(p => p.waits()).map(p => p.called()),
+    open(...list: (string | Picture)[]) { large.look(list.map(p => (typeof p === "string" ? { id: p, name: p } : p)), 0); },
+    look(...ids: string[]) { me.open(...ids); me.load(); },
+    /** What can be seen in the window, from left to right, and how far each is from its middle. One next to the picture takes the room's whole width, loaded or not. */
+    seen: () => three.filter(p => !p.hidden && (p === img() || Math.abs(p.at().x) < win.w)).map(p => ({ id: p.called(), x: p.at().x })).sort((a, b) => a.x - b.x),
     /** A point of the window, seen from its middle. */
     at: (x: number, y: number) => ({ clientX: middle().x + x, clientY: middle().y + y }),
     /** Which place of the picture lies there: 0 to 1 from its left and its top. */
     under: (x: number, y: number) => { const r = me.rect(), p = me.at(x, y); return { x: (p.clientX - r.left) / r.width, y: (p.clientY - r.top) / r.height }; },
     wheel: (deltaY: number, x = 0, y = 0) => tell("wheel", { ...wheel(deltaY), ...me.at(x, y) }),
-    finger: (what: "down" | "move" | "up", x: number, y: number, pointerId = 1) => tell(`pointer${what}`, { pointerId, ...me.at(x, y) }),
+    finger: (what: "down" | "move" | "up" | "cancel", x: number, y: number, pointerId = 1, pointerType: Kind = "touch") => tell(`pointer${what}`, { pointerId, pointerType, ...me.at(x, y) }),
+    click: (x: number, y: number) => tell("click", me.at(x, y)),
     /** A press of the mouse that goes over these points; the browser ends each with a click, a drag too. */
-    press(...way: [number, number][]) { me.finger("down", ...way[0]!); for (const p of way.slice(1)) me.finger("move", ...p); me.finger("up", ...way.at(-1)!); tell("click", me.at(...way.at(-1)!)); },
+    press(...way: [number, number][]) { me.drag(way, 16, "mouse"); me.click(...way.at(-1)!); },
+    /** One finger, or what else is named, over these points with so many milliseconds from one to the next. */
+    drag(way: [number, number][], ms = 16, kind: Kind = "touch", end: "up" | "cancel" = "up") {
+      me.finger("down", ...way[0]!, 1, kind);
+      for (const p of way.slice(1)) { me.time += ms; me.finger("move", ...p, 1, kind); }
+      me.finger(end, ...way.at(-1)!, 1, kind);
+    },
+    /** A finger from the middle to the side, over these distances. */
+    swipe: (way: number[], ms = 16, kind: Kind = "touch", end: "up" | "cancel" = "up") => me.drag([[0, 0], ...way.map(x => [x, 0] as [number, number])], ms, kind, end),
     /** Presses a key and says whether it was taken from the browser. */
     key(key: string, more = {}) { let taken = false; large.key({ key, shiftKey: false, ctrlKey: false, altKey: false, metaKey: false, ...more, preventDefault() { taken = true; } }); return taken; },
-    resize(w: number, h: number) { Object.assign(win, { w, h }); Object.assign(room, { clientWidth: w, clientHeight: h }); lay(); for (const f of resized) f(); },
+    resize(w: number, h: number) { Object.assign(win, { w, h }); Object.assign(room, { clientWidth: w, clientHeight: h }); for (const f of resized) f(); },
   };
   resized = resized.slice(-1);
   me.look(...ids);
@@ -274,4 +307,302 @@ test("two pictures that don't tell their size are not taken for one size", () =>
   d.key("ArrowRight");
   d.load();
   expect([d.rect().width, d.rect().height]).toEqual([300, 150]);
+});
+
+// ---- from picture to picture with a finger ----
+
+type Dialog = ReturnType<typeof dialog>;
+/** What a view at rest looks like: this picture alone, all of it in its place, and its name said. */
+const rests = (d: Dialog) => ({ seen: d.seen(), place: d.rect(), whole: d.out.disabled, says: d.says(), open: d.box.open });
+const resting = (id: string, says: string) => ({ seen: [{ id, x: 0 }], place: whole(id), whole: true, says, open: true });
+/** Ways of a finger that leave no doubt: far, whatever its speed; short and quick; short and slow. The room is 1000 wide. */
+const FAR = [-200, -400, -700], FLICK = [-30, -60, -90], back = (way: number[]) => way.map(x => -x);
+
+test("a finger that lets go turns when it went a good part of the width, or was quick outwards, to either side", () => {
+  for (const side of [1, -1]) {
+    expect([turns(side * 240, 0, 400), turns(side * 240, 0, 1600)]).toEqual([true, false]);
+    expect([turns(side * 60, side * 2, 1000), turns(side * 60, side * 0.02, 1000), turns(side * 60, side * -2, 1000)]).toEqual([true, false, false]);
+  }
+});
+
+test("a finger or a pen pulls the picture along with its neighbour a room's width and a gap further, and the other one when it turns round", () => {
+  for (const kind of ["touch", "pen"] as const) for (const [ids, next, before] of [[["wide", "twin", "tall"], "twin", "tall"], [["wide", "tall"], "tall", "tall"]] as const) {
+    const d = dialog(...ids);
+    d.finger("down", 0, 0, 1, kind);
+    d.finger("move", -100, 8, 1, kind);
+    const apart = d.seen()[1]!.x + 100;
+    expect(apart).toBeGreaterThan(1000);
+    expect(apart).toBeLessThan(1200);
+    expect(d.seen()).toEqual([{ id: "wide", x: -100 }, { id: next, x: apart - 100 }]);
+    d.finger("move", -300, 8, 1, kind);
+    expect(d.seen()).toEqual([{ id: "wide", x: -300 }, { id: next, x: apart - 300 }]);
+    d.finger("move", 250, 8, 1, kind);
+    expect(d.seen()).toEqual([{ id: before, x: 250 - apart }, { id: "wide", x: 250 }]);
+    d.finger("move", -300, 8, 1, kind);
+    expect(d.seen()).toEqual([{ id: "wide", x: -300 }, { id: next, x: apart - 300 }]);
+  }
+});
+
+test("let go far out or quickly it goes to that picture, else the first is back; either way one is there, whole and named", () => {
+  const ends: [string, number[], number, "up" | "cancel", string][] = [
+    ["far and slow", FAR, 400, "up", "twin, 2 of 3"], ["far to the right", back(FAR), 400, "up", "tall, 3 of 3"], ["quick", FLICK, 10, "up", "twin, 2 of 3"], ["quick to the right", back(FLICK), 10, "up", "tall, 3 of 3"],
+    ["short and slow", FLICK, 400, "up", "wide, 1 of 3"], ["quick, but on its way back", [-100, -200, -170, -140, -110, -80, -50], 30, "up", "wide, 1 of 3"], ["round to the other side", [-200, 200, 700], 400, "up", "tall, 3 of 3"],
+    ["far, taken away", FAR, 400, "cancel", "wide, 1 of 3"], ["quick, taken away", back(FLICK), 10, "cancel", "wide, 1 of 3"],
+  ];
+  for (const [what, way, ms, end, says] of ends) {
+    const d = dialog("wide", "twin", "tall");
+    d.swipe(way, ms, "touch", end);
+    expect([what, rests(d)]).toEqual([what, resting(says.split(",")[0]!, says)]);
+  }
+});
+
+test("a finger that was quick but rests before it lets go brings the first one back", () => {
+  const d = dialog("wide", "twin");
+  d.finger("down", 0, 0);
+  for (const x of FLICK) { d.time += 10; d.finger("move", x, 0); }
+  d.time += 2000;
+  d.finger("up", -90, 0);
+  expect(rests(d)).toEqual(resting("wide", "wide, 1 of 2"));
+});
+
+test("swipes go round the ends, both ways, with two pictures as well", () => {
+  for (const ids of [["wide", "twin", "tall"], ["wide", "tall"]]) for (const [way, by] of [[FAR, 1], [back(FAR), -1]] as const) {
+    const d = dialog(...ids);
+    for (let i = 1; i <= ids.length + 1; i++) {
+      d.swipe([...way]);
+      d.load();
+      const n = (((by * i) % ids.length) + ids.length) % ids.length;
+      expect(rests(d)).toEqual(resting(ids[n]!, `${ids[n]}, ${n + 1} of ${ids.length}`));
+    }
+  }
+});
+
+test("a second finger ends a swipe where it began and the two zoom that picture; nothing turns until all fingers are up", () => {
+  const d = dialog("wide", "twin", "tall"), start = resting("wide", "wide, 1 of 3");
+  d.finger("down", 0, 0, 1);
+  d.finger("move", -400, 0, 1);
+  d.finger("down", 100, 0, 2);
+  expect(rests(d)).toEqual(start);
+  d.finger("move", 600, 0, 2); // From 500 apart to 1000.
+  expect([d.shown(), d.rect().width]).toEqual(["wide", 2000]);
+  d.finger("move", 100, 0, 2);
+  expect(d.rect().width).toBeCloseTo(1000, 6);
+  // All of it shows again, and one finger stays: it may go as far and as quickly as it likes.
+  d.finger("up", 100, 0, 2);
+  for (const x of [-100, 300, 900]) { d.time += 10; d.finger("move", x, 0, 1); expect(d.seen()).toEqual([{ id: "wide", x: 0 }]); }
+  d.finger("up", 900, 0, 1);
+  expect(rests(d)).toEqual(start);
+  d.swipe(FAR);
+  expect(rests(d)).toEqual(resting("twin", "twin, 2 of 3"));
+});
+
+test("one finger moves a zoomed picture and never turns it, not even past its edge", () => {
+  const d = dialog("wide", "twin", "tall");
+  d.press([0, 0]); // Twice as large: 500 stick out on either side.
+  d.finger("down", 0, 0);
+  for (const [x, left] of [[-300, -780], [-2000, -980]] as const) { d.time += 10; d.finger("move", x, 0); expect([d.seen().length, d.rect().left]).toEqual([1, left]); }
+  d.finger("up", -2000, 0);
+  expect([d.says(), d.seen().length, d.rect().left, d.rect().width]).toEqual(["wide, 1 of 3", 1, -980, 2000]);
+});
+
+test("nothing is pulled in or turned by a move up or down, with the mouse, or where a picture is alone", () => {
+  const side: [number, number][] = [[0, 0], [-100, 5], [-700, 5]], down: [number, number][] = [[0, 0], [-10, 60], [-150, 290]];
+  for (const [what, ids, way, kind] of [["down", ["wide", "twin"], down, "touch"], ["mouse", ["wide", "twin"], side, "mouse"], ["alone", ["wide"], side, "touch"]] as const) {
+    const d = dialog(...ids), says = ids.length > 1 ? "wide, 1 of 2" : "wide";
+    d.finger("down", ...way[0]!, 1, kind);
+    for (const p of way.slice(1)) { d.time += 10; d.finger("move", ...p, 1, kind); expect([what, d.seen()]).toEqual([what, [{ id: "wide", x: 0 }]]); }
+    d.finger("up", ...way.at(-1)!, 1, kind);
+    expect([what, rests(d)]).toEqual([what, resting("wide", says)]);
+  }
+});
+
+test("a swipe is no click, on the picture or beside it; a tap after it zooms, and one beside the picture closes", () => {
+  // Beside a wide picture is from 250 off the middle.
+  for (const y of [0, 280]) for (const way of [FAR, [-20, -40], [-200, 0]]) {
+    const d = dialog("wide", "twin"), on = way === FAR;
+    d.drag([[0, y], ...way.map(x => [x, y] as [number, number])], 400);
+    d.click(way.at(-1)!, y); // Should the browser take it for one.
+    expect([y, way, rests(d)]).toEqual([y, way, on ? resting("twin", "twin, 2 of 2") : resting("wide", "wide, 1 of 2")]);
+    d.drag([[100, 0]]);
+    d.click(100, 0);
+    expect([d.rect().width, d.box.open]).toEqual([2000, true]);
+    d.key("0");
+    d.drag([[0, 280]]);
+    d.click(0, 280);
+    expect(d.box.open).toBe(false);
+  }
+});
+
+test("it is the same whether the neighbour loads before the swipe, in the middle of it or after, and the place is then kept only at the same own size", () => {
+  for (const when of ["before", "in the middle", "after"]) for (const [ids, kept] of [[["wide", "tall", "twin"], false], [["tall", "wide", "twin"], true]] as const) {
+    const d = dialog("icon"), load = (now: string) => { if (when === now) d.load(); };
+    d.box.close();
+    d.open(...ids);
+    d.load(ids[0]);
+    load("before");
+    d.finger("down", 0, 0);
+    d.finger("move", -300, 0);
+    const pulled = d.seen();
+    load("in the middle");
+    expect([when, d.seen()]).toEqual([when, pulled]);
+    d.time += 400;
+    d.finger("move", -700, 0);
+    d.finger("up", -700, 0);
+    load("after");
+    expect([when, rests(d)]).toEqual([when, resting(ids[1], `${ids[1]}, 2 of 3`)]);
+    d.wheel(-120, 200, 60);
+    const place = d.rect();
+    expect(d.near()).toBeGreaterThan(1);
+    d.key("ArrowRight");
+    d.load();
+    expect([when, d.shown(), d.rect()]).toEqual([when, "twin", kept ? place : whole("twin")]);
+  }
+});
+
+test("a picture that loads in the middle of its own swipe doesn't jump, and is the one that the next is compared with", () => {
+  for (const end of ["up", "cancel"] as const) {
+    const d = dialog("icon");
+    d.box.close();
+    d.open("wide", "tall", "twin");
+    d.load("wide");
+    d.key("ArrowRight");
+    d.finger("down", 0, 0);
+    d.finger("move", -100, 0);
+    const pulled = d.seen();
+    d.load();
+    expect(d.seen()).toEqual(pulled);
+    d.finger(end, -100, 0);
+    expect(rests(d)).toEqual(resting("tall", "tall, 2 of 3"));
+    d.key("+");
+    d.key("ArrowRight");
+    expect([d.shown(), d.rect()]).toEqual(["twin", whole("twin")]);
+  }
+});
+
+test("the place isn't kept past a picture of another size that was gone before it had loaded", () => {
+  const d = dialog("icon");
+  d.box.close();
+  d.open("wide", "tall", "twin");
+  d.load("wide");
+  d.key("+");
+  d.key("ArrowRight");
+  d.key("ArrowRight");
+  d.load();
+  expect([d.shown(), d.rect()]).toEqual(["twin", whole("twin")]);
+});
+
+test("the two buttons turn, round the ends too, and are hidden while a picture is alone", () => {
+  const d = dialog("wide", "twin", "tall"), press = (b: "back" | "on") => { d[b].fire("click"); d.load(); return d.says(); };
+  expect([press("back"), press("on"), press("on"), press("back")]).toEqual(["tall, 3 of 3", "wide, 1 of 3", "twin, 2 of 3", "wide, 1 of 3"]);
+  expect(rests(d)).toEqual(resting("wide", "wide, 1 of 3"));
+  const hidden = [[d.back.hidden, d.on.hidden]];
+  for (const list of [["wide"], ["wide", "twin"]]) { d.box.close(); d.look(...list); hidden.push([d.back.hidden, d.on.hidden]); }
+  expect(hidden).toEqual([[false, false], [true, true], [false, false]]);
+});
+
+test("closed in the middle of a swipe, another list opens with its picture whole and in its place, and the finger that is still down does nothing there", () => {
+  for (const [list, says] of [[["tall", "wide"], "tall, 1 of 2"], [["tall"], "tall"]] as const) for (const x of [-100, 700]) {
+    const d = dialog("wide", "twin", "icon");
+    d.finger("down", 0, 0);
+    d.finger("move", x, 0);
+    d.box.close();
+    d.look(...list);
+    expect(rests(d)).toEqual(resting("tall", says));
+    d.finger("move", -x, 0);
+    d.finger("up", -x, 0);
+    expect(rests(d)).toEqual(resting("tall", says));
+  }
+});
+
+test("a picture with an address of its own is loaded from there, as the one looked at and as a neighbour", () => {
+  const d = dialog("icon");
+  d.open({ id: "a", name: "wide", src: "/file/1/wide" }, { id: "b", name: "twin" }, { id: "c", name: "tall", src: "/file/3/tall" });
+  expect(d.sources()).toEqual({ before: "/file/3/tall", shown: "/file/1/wide", after: "/picture/b/twin" });
+  d.key("ArrowRight");
+  expect(d.sources()).toEqual({ before: "/file/1/wide", shown: "/picture/b/twin", after: "/file/3/tall" });
+});
+
+test("a key, a button or the wheel in the middle of a swipe leaves no second picture in the window, and one that was zoomed doesn't turn", () => {
+  const wrong: unknown[] = [];
+  for (const [what, act] of Object.entries<(d: Dialog) => void>({ ArrowRight: d => d.key("ArrowRight"), ArrowLeft: d => d.key("ArrowLeft"), on: d => d.on.fire("click"), plus: d => d.key("+"), wheel: d => d.wheel(-120), zero: d => d.key("0") })) for (const x of [-100, -700]) {
+    const d = dialog("wide", "twin", "tall");
+    d.finger("down", 0, 0);
+    d.finger("move", x, 0);
+    act(d);
+    const zoomed = d.near() > 1, was = d.shown();
+    d.time += 2000;
+    d.finger("up", x, 0);
+    if (d.seen().length !== 1 || (zoomed && d.shown() !== was)) wrong.push({ what, x, zoomed, was, now: d.shown(), seen: d.seen() });
+  }
+  expect(wrong).toEqual([]);
+});
+
+test("whatever fingers, keys, buttons and late pictures do, it turns only when it may, and at rest one picture is in its place", () => {
+  let seed = 11, swiped = 0, late = 0;
+  const any = (n: number) => { seed = (seed * 48271) % 2147483647; return seed % n; }, ids = ["wide", "twin", "tall", "icon"];
+  for (let run = 0; run < 400; run++) {
+    const list = ids.slice(0, 1 + any(4)), d = dialog(...list), fingers = new Map<number, Point>(), steps: string[] = [];
+    // `may`: a finger that is the only one so far. `clean`: it came down where all of the picture showed, and no key or button was used since.
+    let may = false, clean = false, came = "", waits = false;
+    const check = (what: string, ok: boolean) => { if (!ok) throw Error(`${what}: ${list} | ${steps.join(", ")}`); };
+    d.box.close();
+    d.open(...list); // Nothing has loaded yet.
+    for (let step = 0; step < 40 && d.box.open; step++) {
+      const was = d.shown(), near = d.near(), seen = d.seen(), alone = fingers.size === 1, deed = any(14);
+      let turned = 0;
+      d.time += [5, 40, 400][any(3)]!;
+      if (deed < 2 && (!fingers.size || (fingers.size < 2 && !any(3)))) {
+        const id = fingers.has(1) ? 2 : 1, p = { x: any(800) - 400, y: any(400) - 200 };
+        may = !fingers.size && list.length > 1;
+        clean = may && near === 1;
+        steps.push(`down ${id} ${p.x} ${p.y}`);
+        fingers.set(id, p);
+        d.finger("down", p.x, p.y, id);
+      } else if (deed < 7 && fingers.size) {
+        const id = [...fingers.keys()][any(fingers.size)]!, p = fingers.get(id)!, to = { x: p.x + any(700) - 350, y: p.y + any(60) - 30 };
+        steps.push(`move ${id} ${to.x} ${to.y}`);
+        fingers.set(id, to);
+        d.finger("move", to.x, to.y, id);
+      } else if (deed < 9 && fingers.size) {
+        const id = [...fingers.keys()][any(fingers.size)]!, p = fingers.get(id)!, end = any(4) ? "up" : "cancel", x = seen.find(s => s.id === was)!.x;
+        steps.push(`${end} ${id}`);
+        fingers.delete(id);
+        d.finger(end, p.x, p.y, id);
+        const n = list.indexOf(d.shown()) - list.indexOf(was);
+        if (n) { swiped++; check("turned by a finger that may not", alone && may && near === 1 && end === "up"); check("the wrong way", (n + (x < 0 ? -1 : 1)) % list.length === 0); check("not whole after a swipe", d.near() === 1); }
+        else check("didn't turn", !(clean && alone && end === "up" && near === 1 && seen.length > 1 && Math.abs(x) > 600));
+        turned = n;
+      } else if (deed < 11) {
+        const what = d.waits()[any(3)];
+        if (!what) continue;
+        steps.push(`load ${what}`);
+        late++;
+        d.load(what);
+        if (may && seen.length > 1) check("a jump at a load", Bun.deepEquals(d.seen(), seen));
+      } else if (deed < 13) {
+        const key = ["ArrowRight", "ArrowLeft", "+", "-", "0"][any(5)]!, button = any(2) && key.startsWith("Arrow") && !d.on.hidden;
+        clean = false;
+        steps.push(`${button ? "button" : "key"} ${key}`);
+        if (button) d[key === "ArrowRight" ? "on" : "back"].fire("click"); else d.key(key);
+        if (list.length > 1 && key.startsWith("Arrow")) { turned = 1; check("the key turned elsewhere", d.shown() === list[(list.indexOf(was) + (key === "ArrowRight" ? 1 : -1) + list.length) % list.length]); }
+      } else if (!any(4)) {
+        steps.push("close and open");
+        fingers.clear();
+        may = false;
+        d.box.close();
+        d.open(...list);
+        check("not whole when opened", d.near() === 1 && d.shown() === list[0]);
+        came = "";
+        waits = false;
+      }
+      check("turned by itself", !!turned || d.shown() === was || steps.at(-1) === "close and open");
+      if (turned) { came = was; waits = true; }
+      // The place it opens at, once it has loaded.
+      if (waits && !d.waits().includes(d.shown())) { waits = false; check("the place was kept from another size", d.near() === 1 || Bun.deepEquals(OWN[came], OWN[d.shown()])); }
+      check("another name is said", d.says() === (list.length > 1 ? `${d.shown()}, ${list.indexOf(d.shown()) + 1} of ${list.length}` : d.shown()));
+      // Where one is that hasn't loaded can't be seen.
+      if (!fingers.size) check("not at rest", d.seen().length === 1 && (d.near() > 1 || d.seen()[0]!.x === 0 || d.waits().includes(d.shown())));
+    }
+  }
+  expect(Math.min(swiped, late)).toBeGreaterThan(30); // Both happened.
 });

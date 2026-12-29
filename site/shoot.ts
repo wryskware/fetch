@@ -23,7 +23,7 @@ const table = (b: B, up: number, side = 50) => b.js(`(() => { const r = document
 /** Where the first project begins at the side, with a little air above it. */
 const first = (b: B) => b.js(`Math.floor([...document.querySelectorAll("#topics *")].find(e => !e.children.length && e.textContent === "Harbour").getBoundingClientRect().top - 11)`) as Promise<number>;
 const say = async (b: B, words: string) => { await b.js(`document.getElementById("input").focus()`); await b.type(words); await Bun.sleep(200); await b.js(`document.getElementById("send").click()`); };
-const view = (b: B, name: string) => b.js(`[...document.querySelectorAll("#views button")].find(e => e.textContent === ${JSON.stringify(name)}).click()`);
+const view = (b: B, name: string) => b.js(`document.dispatchEvent(new KeyboardEvent("keydown", { code: "Digit${["Strings", "Rope", "Map", "Plain"].indexOf(name) + 1}", altKey: true, bubbles: true }))`);
 const turn = (b: B, n: number) => b.js(`(async () => { for (let i = 0; i < ${n}; i++) { document.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", code: "ArrowRight", altKey: true, bubbles: true })); await new Promise(r => setTimeout(r, 450)); } })()`);
 
 const scenes: [string, [number, number], (b: B) => Promise<void>][] = [

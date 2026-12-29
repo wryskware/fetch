@@ -1,6 +1,6 @@
 {
   "name": "fetch",
   "version": "0.1.0",
-  "description": "Gives Claude threads tools to ask, tell and answer the user through Fetch, the user's assistant, and reminds a thread once when its turn ends with an answer still owed.",
+  "description": "Gives Claude threads tools to ask, tell and answer the user through Fetch, the user's assistant, reminds a thread once when its turn ends with an answer still owed, and lets the user talk to a thread directly in Fetch.",
   "author": { "name": "Wrysk" }
 }

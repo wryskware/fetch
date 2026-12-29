@@ -1,6 +1,7 @@
 //! The tools an agent has to reach the user: their names, what they say of themselves and their inputs. Nothing else, so that the mod, Codex's server and the
 //! commands all offer the same ones. What they do is in Fetch's `src/desk`.
 
+const CODE = "Text is drawn as markdown. Put every command, path, setting and line of a file in backticks, and a command the user is to run in a fenced block of its own: it gets a Copy button, and arrives character for character.";
 const ATTACH = `pictures: absolute paths of images (png, jpg, gif, webp).
 files: absolute paths of any other file: video, audio, logs, archives. Pictures for images, files for anything else.`;
 
@@ -27,17 +28,18 @@ kind:
 - look: a taste call: how something looks, sounds or reads
 - direction: what to build, scope, a design choice
 - approval: a go for something that cannot easily be undone
-- chore: something only the user's hands can do (the one kind that may have no options)
+- chore: something only the user's hands can do. It needs no options: the card has a Done button by itself
 
 question: one plain sentence, readable with no other context.
 options: at most 9, each "LABEL: what the user would see or get", e.g. "A: dark blue, reads as night".
 pick and why: your own recommendation (one option's label) and one line of why; needed whenever there are options.
 priority: low, or normal (the default). high only with blocks, saying what cannot go on until the user answers. An approval is always high: leave priority out.
 ships_unless: A look call is shipped and filed with ships_unless only when one revert undoes it, nothing else will be built on it before the user looks, and it is not a first impression or a style other work will copy; every other question waits. With it you have already gone ahead with your pick, and the user only needs to object.
+${CODE}
 ${ATTACH}
 ${OFFER}
 
-follows: the id of an earlier question of yours, when its answer left a decision open and you still need it. Say the question as it stands now, with your explanation in it; options you leave out are taken over from the earlier one.
+follows: the id of an earlier question of yours, when its answer left a decision open and you still need it. Say the question as it stands now, with your explanation in it; options you leave out are taken over from the earlier one when it is of the same kind. A chore takes none over: it has its Done button.
 
 One subject, one card: while a question is open, change it with reply_on_card; a new subject is a new ask_user. Whatever the user answers settles a question for good, so nothing brings it back but a new one. Something the user should know that asks nothing is a report_to_user. Who is asking is taken from this session; never type it.`,
     inputSchema: {
@@ -71,8 +73,11 @@ File a report:
 - when there are results worth looking at: attach pictures, or files for anything that is not an image.
 One report when it matters, not one per step; routine progress stays in the thread.
 
+When something was built, fixed or set up, say how it works, not only that it does: in a few plain sentences what talks to what, what runs where and when, and what is stored, and why it is done that way. Name openly whatever it relies on that the user may not expect: a workaround, undocumented behaviour, a background process, a key, a changed permission or setting. If there is nothing of the sort, say that. Take it from the code and the setup as they are now, and what you have only from another agent, say so. For a small change one sentence is enough.
+
 text: at most 4000 characters, line breaks kept. The first line names the report in the user's list, so make it stand on its own; put long detail in a file and give its path.
 priority: normal (the default) or low. high when the user asked to be told at once ("get back to me asap"), or when something the user relies on is broken.
+${CODE}
 ${ATTACH}
 ${OFFER}
 
@@ -103,6 +108,7 @@ While your question is open, a reply with options replaces its choices, and one 
 
 text: at most 4000 characters, line breaks kept; put long detail in a file and give its path.
 options, pick, why: a new set of choices, written as for ask_user.
+${CODE}
 ${ATTACH}`,
     inputSchema: {
       type: "object",
@@ -172,7 +178,7 @@ title: what you are doing, in a few words the user would use.
 steps: the whole list each time, in order, "[x] " before each that is finished: ["[x] draw the card", "tests", "try it in the page"]. A step is finished when it is checked, not when it is written. Three to eight steps the user would understand.
 now: what you are on now, in one line, when the steps don't say it.
 waits_on, waits_for: when the work stands still: on the user, another agent, a job or a time, and what for, in a few words. waits_on "nothing" when it goes on again. Work that is built but waits for the user's go is waiting, not done.
-end: done, dropped or failed.
+end: done, dropped or failed, in the same call as the last tick. One left open stands beside your topic as if you were still on it.
 
 What you leave out stays as it was. With no id it is your current task, or a new one when the title is new. It sends no notification, so call it whenever a step is finished; news the user should see is a report_to_user.`,
     inputSchema: {
@@ -225,13 +231,14 @@ over: a wait's id, or "all", when you no longer wait.`,
 
 to: "first" for the agent that has the whole topic, or the subject of one that has a part.
 words: what it needs to know or do, understandable without your session: paths, branch, commit.
-finished: only when you have a part of the topic, once it is checked and committed on your branch. It goes to the first agent, which lands it and tells the user. Say which branch, what changed, how you checked it and what is left.`,
+finished: when your topic is a piece of a plan, as your brief then says: the piece is done and checked against what done means. Words say what changed and where, how you checked each part and what is left; \`to\` is left out. The planner then looks for itself.
+Otherwise only when you have a part of the topic, once it is checked and committed on your branch. It goes to the first agent, which lands it and tells the user. Say which branch, what changed, how you checked it and what is left.`,
     inputSchema: {
       type: "object",
       properties: {
         to: text('"first", or the subject of the agent. Left out by one with a part: first.'),
         words: text("At most 4000 characters; long detail goes in a file whose path you give."),
-        finished: { type: "boolean", description: "Your part is done and checked; this hands it over." },
+        finished: { type: "boolean", description: "Your part, or your piece of a plan, is done and checked." },
       },
       required: ["words"],
     },
@@ -257,6 +264,77 @@ how: fresh (the default) starts it from your words; fork makes it a copy of you 
       required: ["subject", "words"],
     },
   },
+  {
+    name: "plan",
+    title: "Keep the plan",
+    isDeferred: false,
+    description: `Read and write the plan of this planning thread, which stands beside your talk with the user. Only its planner has this tool. Called with nothing it gives you the plan as it is now, with how each piece stands; every call that changes something gives it back as well.
+
+Lines have names: D1 decided, O1 still open, P1 a piece of work, K1 parked. The user sees the numbers of the pieces and calls them by those. A line with an id changes that one, and what you leave out of it stays as it was; one without an id is new. To move something from one list to another, drop it and write it there.
+
+title: the thread's name, a few words. goal: what it is all for, one sentence.
+decided: what the user settled. text is the decision in one sentence, why its reason in one more.
+open: questions that still matter for the work. why is what you would take; asking marks the one you are putting to the user now, and takes the mark off the others.
+pieces: work for one agent each. text is its title (at most 80 characters), done what has to be so for it to be finished. brief: what its agent needs beyond the plan, at most 4000 characters; a new one replaces the old one whole. goes_to: the id of a topic that is there already and gets it; left out, it becomes a new one. after: the piece that has to be finished first, by name or title. runner: one of the agents in your brief.
+parked: ideas for later. why only when it isn't plain.
+drop: names of lines that no longer hold.
+touches: pieces at work, such as P1, that go another way with what changed. Fetch tells their agents at once what is different since they last heard, also what the user changed themselves, and a line in the talk says who was told. Name those whose work it changes and no others.
+start, go: hands pieces off, once the user agreed to it or asked for that work, in whatever words. start names the pieces, also one you write in the same call; go is a sentence of theirs that says so, or the choice they took on a card of this thread, whole and copied. Agents begin at once.
+start, by: once they agreed to work in this thread, what follows from it starts without asking: by names the decisions that cover the piece, such as D2, instead of go. Only for the same goal, never for what they still have to decide, stopped or held back, and never for what costs money, is public or can't be undone.`,
+    inputSchema: {
+      type: "object",
+      properties: {
+        title: text("The thread's name, a few words."),
+        goal: text("What it is all for, one sentence."),
+        decided: { type: "array", items: { type: "object", properties: { id: text("D1, to change that one."), text: text("The decision, one sentence."), why: text("Its reason, one sentence.") } } },
+        open: { type: "array", items: { type: "object", properties: { id: text("O1, to change that one."), text: text("The question."), why: text("What you would take, and why."), asking: { type: "boolean", description: "You are asking the user this one now." } } } },
+        pieces: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              id: text("P1, to change that one."), text: text("Its title."), done: text("What has to be so for it to be finished."), brief: text("What its agent needs beyond the plan."),
+              goes_to: text('A topic\'s id, or "" for a new one.'), after: text('The piece that has to be finished first, or "" for none.'), runner: text('One of the agents, or "" for the usual one.'),
+            },
+          },
+        },
+        parked: { type: "array", items: { type: "object", properties: { id: text("K1, to change that one."), text: text("The idea."), why: text("Only when it isn't plain.") } } },
+        drop: { type: "array", items: text("A line's name, such as O2.") },
+        start: { type: "array", items: text("A piece's name, such as P1.") },
+        go: text("With start: the user's own sentence that gives the go, or the choice they took on a card of this thread, whole and copied."),
+        by: { type: "array", items: text("With start, instead of go, after a yes in this thread: a decision that covers the piece, such as D2.") },
+        touches: { type: "array", items: text("The name of a piece at work, such as P1.") },
+      },
+    },
+  },
+  {
+    name: "oversee",
+    title: "Oversee the pieces",
+    isDeferred: false,
+    description: `What the planner of a planning thread does about the pieces that are handed off. Only the planner has this tool. Fetch tells you when an agent asks, says it is finished, or stands still. Each call puts one line in the talk, so don't write there what you did.
+
+A question of an agent, with card, its id. You see it two minutes before the user does. One that the user talks over with you here they have already; there only what they decided in that talk can answer it.
+- A decision in the plan answers it: by is that decision, such as D2, and option the label of the answer, or words when no option fits. The agent goes on with it; the user sees one line with the decision, and can undo it. Only when the decision really settles this question, not when it merely leans that way. Never for what costs money, is public or can't be undone.
+- Otherwise: words alone, without by. The user gets the agent's card with your words on it: what the plan says to it, and what you would take and why, in two or three sentences.
+
+A piece, with piece, its name such as P1, and how:
+- checked: it is finished, and you held it against what done means and every decision. words: one or two sentences to the user on what you looked at yourself, and what you have only from the agent's word. What waited for it begins.
+- back: its agent said it is finished, but something is missing or goes against a decision. words: what, and how you saw it. Twice at most.
+- tell: words for its agent while it works, such as a nudge when it stands still. They come from you and are never the user's go.`,
+    inputSchema: {
+      type: "object",
+      properties: {
+        card: text("The id of an agent's question."),
+        by: text("With card: the decision that answers it, such as D2."),
+        option: text("With by: the label of the answer."),
+        piece: text("A piece's name, such as P1."),
+        how: { type: "string", enum: ["checked", "back", "tell"] },
+        words: text("At most 4000 characters."),
+      },
+    },
+  },
 ] as const;
 
+/** What only the agent of a planning thread has. */
+export const PLANNERS: readonly string[] = ["plan", "oversee"];
 export type ToolName = (typeof TOOLS)[number]["name"];

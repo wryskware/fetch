@@ -3,7 +3,8 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Agents, Live, Start } from "../agents/types";
+import type { Wrote } from "../agents/line";
+import type { Agents, Arrival, Live, Start } from "../agents/types";
 import type { ClaudeOptions, Doing, Turned } from "../assistant/claude";
 import { Fetch, type FetchOptions } from "../fetch";
 import type { Config } from "../settings";
@@ -63,9 +64,20 @@ export class FakeAgents implements Agents {
   now() { return this.live; }
   trouble() { return ""; }
   watch(f: () => void) { this.heard.add(f); return () => { this.heard.delete(f); }; }
+  /** Those with a line, whom the user talks to, and what one of them writes over its line. */
+  readonly lines = new Set<Id>();
+  talks: Id[] = [];
+  private hearers = new Set<(agent: Id, w: Wrote) => void>();
+  writes(agent: Id, w: Wrote) { for (const f of this.hearers) f(agent, w); }
+  listen() {}
+  talk(on: ReadonlySet<Id>) { this.talks = [...on]; }
+  lined(agent: Id) { return this.lines.has(agent); }
+  hears(f: (agent: Id, w: Wrote) => void) { this.hearers.add(f); return () => { this.hearers.delete(f); }; }
   async deliver() {
     if (this.held) return;
     for (const d of this.store.waiting()) {
+      // As the real ones do: words for a topic whose agent is on its way wait for it.
+      if (this.starting(d.topic) && !this.live.some(l => l.topic === d.topic)) continue;
       const to = this.live.find(l => l.id === d.agent) ?? this.live.find(l => l.topic === d.topic), why = to ? this.refuse(d) : "its session has ended, and its transcript is no longer there to pick it up from";
       if (!to || why) { this.store.mark(d.id, "failed", why); continue; }
       this.sent.push({ to: to.id, text: d.text, pictures: d.pictures, wants: d.wants });
@@ -74,7 +86,8 @@ export class FakeAgents implements Agents {
   }
   async start(s: Start) {
     this.started.push(s);
-    const r = await this.onStart(s);
+    if (!s.part) this.coming.add(s.topic);
+    const r = await this.onStart(s).finally(() => this.coming.delete(s.topic));
     if (r.ok) this.add(`new-${this.started.length}`, s.topic, "working", s.part);
     return r;
   }
@@ -82,8 +95,51 @@ export class FakeAgents implements Agents {
   /** Those another one can be a copy of, and what each changed lately. */
   known = new Set<Id>();
   wrote: Record<Id, string[]> = {};
+  /** Topics whose first agent is on its way: from the start on, until `onStart` is over. */
+  coming = new Set<Id>();
+  starting(topic: Id) { return this.coming.has(topic) || this.store.launches().some(l => l.topic === topic && !l.subject && l.told !== "left"); }
+  /** What each tab shows whose agent hasn't come up, by its pane. */
+  tabsNow: Record<number, Pick<Arrival, "state"> & Partial<Pick<Arrival, "asks" | "shows">>> = {};
+  /** The user's answers that reached a tab, and why the next can't. */
+  trusted: { pane: number; path: string; yes: boolean }[] = [];
+  anew: number[] = [];
+  cant = "";
+  /** A tab that was opened for a new agent on a topic, which has not come up in it. */
+  opens(pane: number, topic: Id, now: FakeAgents["tabsNow"][number], line: Id = "", part?: Part) {
+    this.store.launched(pane, topic, part, { pid: process.pid, what: JSON.stringify({ topic, folder: this.store.topic(topic)!.folder, prompt: "Begin.", ...(line && { line }) }) });
+    this.tabsNow[pane] = now;
+  }
+  /** Its agent comes up in that tab. */
+  up(pane: number, session: string): Id {
+    const a = this.store.seen({ provider: "claude", session, pane, name: session, tools: "fetch" });
+    delete this.tabsNow[pane];
+    this.live = [...this.live, { id: a.id, topic: a.topic, state: "working", line: "", mark: "", name: session, provider: "claude", folder: a.folder, since: this.clock.now }];
+    for (const f of this.heard) f();
+    return a.id;
+  }
+  async arrivals(): Promise<Done<{ all: Arrival[] }>> {
+    return { ok: true, all: this.store.launches().map(l => ({ ...l, asks: "", shows: "", line: JSON.parse(l.what).line ?? "", ...(this.tabsNow[l.pane] ?? { state: "gone" as const }) })) };
+  }
+  async trust(pane: number, path: string, yes: boolean): Promise<Done> {
+    if (this.cant) return { ok: false, why: this.cant };
+    // As the real ones do: a yes is only for what the tab asks now.
+    if (yes && this.tabsNow[pane]?.asks !== path) return { ok: false, why: "its tab no longer asks that" };
+    this.trusted.push({ pane, path, yes });
+    if (yes) this.tabsNow[pane] = { state: "coming" }; else { delete this.tabsNow[pane]; this.store.unlaunch(pane); }
+    return { ok: true };
+  }
+  async startAgain(pane: number): Promise<Done> {
+    if (this.cant) return { ok: false, why: this.cant };
+    this.anew.push(pane);
+    delete this.tabsNow[pane];
+    this.store.unlaunch(pane);
+    return { ok: true };
+  }
   copies(id: Id) { return this.known.has(id); }
   async changed(id: Id) { return this.wrote[id] ?? []; }
+  /** How much each session holds, in tokens. */
+  size: Record<Id, number> = {};
+  async tokens(id: Id) { return this.size[id] ?? 0; }
   /** What was restarted, and what each is waited for when it isn't cut off. */
   restarted: Id[] = [];
   holds: Record<Id, string> = {};
@@ -179,15 +235,15 @@ export class Model {
   };
 }
 
-export interface RigOptions { sort?: FetchOptions["sort"]; briefEveryMs?: number }
+export interface RigOptions { sort?: FetchOptions["sort"]; earlier?: FetchOptions["earlier"]; finished?: FetchOptions["finished"]; briefEveryMs?: number }
 export function rig(o: RigOptions = {}) {
   const home = tempHome(), root = join(home, ".."), folder = (path: string) => { const p = join(home, path); mkdirSync(p, { recursive: true }); return p; };
   const clock = { now: Date.UTC(2030, 0, 1, 12) }, store = new Store(join(root, "fetch.db"), () => clock.now), agents = new FakeAgents(store, clock), model = new Model();
   undo.push(() => store.close());
-  const config: Config = { assistant: { model: "claude-test-one", effort: "low" }, agents: [{ name: "Usual", agent: "claude", model: "claude-test-two", effort: "low", for: "" }], default: "Usual", folders: {}, relay: "", adobeFonts: "" };
+  const config: Config = { assistant: { model: "claude-test-one", effort: "low" }, agents: [{ name: "Usual", agent: "claude", model: "claude-test-two", effort: "low", for: "" }], default: "Usual", folders: {}, summary: null, relay: "", copies: { folder: "", days: 0 }, adobeFonts: "", address: "", updatesFrom: "", archiveDays: 3 };
   const isFolder = (p: string) => { try { return statSync(p).isDirectory(); } catch { return false; } };
   const make = () => {
-    const f = new Fetch({ store, agents, dir: join(root, "fetch"), settings: () => config, chats: { tools: () => "http://nowhere.invalid/", open: model.open, env: {} }, sort: o.sort, readable: l => l.filter(isFolder), clock: () => clock.now, briefEveryMs: o.briefEveryMs ?? 1, home });
+    const f = new Fetch({ store, agents, dir: join(root, "fetch"), settings: () => config, chats: { tools: () => "http://nowhere.invalid/", open: model.open, env: {} }, sort: o.sort, earlier: o.earlier, finished: o.finished, readable: l => l.filter(isFolder), clock: () => clock.now, briefEveryMs: o.briefEveryMs ?? 1, home });
     model.host = key => f.chats.host(key);
     // Its look for folders goes on after the close, and would write into the folder that is being removed.
     undo.push(async () => { await f.close(); await f["scan"]; });

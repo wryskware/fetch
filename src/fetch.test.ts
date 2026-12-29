@@ -2,9 +2,11 @@
 // nothing said is lost. Expectations come from docs/design.md. The model is scripted and calls the real tools; the agents only record.
 import { rmSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, expect, jest, setDefaultTimeout, test } from "bun:test";
 import { MAX_STARTS } from "./assistant/gate";
+import { Desk } from "./desk/desk";
 import type { LastWords, Sorted } from "./reader";
+import type { Id } from "./store/types";
 import { cleanUp, DAY, deferred, HOUR, MIN, rig, until, type Play, type Rig, type Script } from "./testing/fetch";
 
 setDefaultTimeout(2000);
@@ -257,6 +259,156 @@ test("a brief asked for while a message is being answered cuts off neither that 
   expect(r.model.clashes).toBe(0);
 });
 
+test("a report the user has read or replied to is no news: with nothing else there is no brief, and else it names only the others", async () => {
+  const r = rig(), lake = r.topic("Lake survey"), [read, replied, owed] = ["Eleven boats counted.", "Four rafts as well.", "The pier is measured."].map(text => r.report(lake.agent, text)) as [Id, Id, Id];
+  r.store.keep("told", { seq: r.log().at(-1)!.seq - 2, at: 0, owed: [read] }); // the first was still owed from the last one
+  expect(r.f.news()).toHaveLength(3);
+  r.f.read([read]);
+  r.f.respond(replied, { words: "Good." });
+  expect(r.f.news().map(m => m.id)).toEqual([owed]);
+  r.f.read([owed]);
+  await r.f.sitDown();
+  expect([briefs(r), r.model.turns]).toEqual([0, 0]);
+  const fresh = r.report(lake.agent, "A canoe too.");
+  expect(r.f.news().map(m => m.id)).toEqual([fresh]);
+  await r.f.sitDown();
+  expect(briefs(r)).toBe(1);
+});
+
+// ---- reports as cards ----
+
+const cards = (r: Rig) => r.f.reports().map(m => m.text);
+test("reports from before this version first ran are no cards; those after it are, over restarts and when they came while Fetch was closed", async () => {
+  const r = rig(), { agent } = r.topic("Lake survey");
+  for (const text of ["old", "older"]) r.report(agent, text);
+  r.f.start();
+  expect(cards(r)).toEqual([]);
+  r.clock.now += MIN;
+  r.report(agent, "first");
+  expect(cards(r)).toEqual(["first"]);
+  await r.f.close();
+  r.clock.now += MIN;
+  r.report(agent, "while it was closed");
+  for (let i = 0; i < 2; i++) { await r.restart(); expect(cards(r)).toEqual(["first", "while it was closed"]); }
+});
+
+test("a Fetch that starts with nothing in it has the very first report as a card", async () => {
+  const r = rig();
+  r.f.start();
+  r.report(r.topic("Lake survey").agent, "first");
+  await r.restart();
+  expect(cards(r)).toEqual(["first"]);
+});
+
+test("urgent reports come first and else the oldest, however late one was read in its session; what is read never comes back", async () => {
+  const r = rig(), { agent } = r.topic("Lake survey"), ids: Record<string, Id> = {}, t0 = r.clock.now;
+  r.f.start();
+  for (const [text, urgent] of [["a", false], ["fire", true], ["b", false], ["flood", true]] as const) { r.clock.now += MIN; ids[text] = r.report(agent, text, { urgent }); }
+  const late = r.store.report(agent, { text: "between a and b" }, undefined, t0 + 2 * MIN);
+  expect(late.ok).toBe(true);
+  expect(cards(r)).toEqual(["fire", "flood", "a", "between a and b", "b"]);
+  r.f.read([ids.fire!, ids.a!, "nobody"]);
+  expect(cards(r)).toEqual(["flood", "between a and b", "b"]);
+  await r.restart();
+  expect(cards(r)).toEqual(["flood", "between a and b", "b"]);
+});
+
+test("a reply goes to the agent that reported, as typed and on that report's card, wants an answer only when it asks, and with it the report is read", async () => {
+  for (const [words, wants] of [["Fine; <b>keep</b>  both,\n\nand \"why\" not", false], ["Which one — the left?", true], ["See https://lake.example/map?x=1", false]] as const) {
+    const r = rig(), lake = r.topic("Lake survey"), second = r.agents.add("second", lake.id), [id, other] = [r.report(second, "Mapped."), r.report(lake.agent, "Counted.")], on: Id[] = [];
+    r.agents.refuse = d => { on.push(d.card); return ""; }; // only looks
+    r.f.respond(id, { words });
+    await r.f.idle();
+    expect(r.agents.sent).toEqual([{ to: second, text: words, pictures: [], wants }]);
+    expect(on).toEqual([id]);
+    expect(r.f.reports().map(m => m.id)).toEqual([other]);
+    expect(r.model.turns).toBe(0);
+  }
+});
+
+test("a reply to news on a settled question goes to its agent on that question's card, and the question stays as it was settled", async () => {
+  const r = rig(), lake = r.topic("Lake survey"), q = r.ask(lake.agent), on: Id[] = [];
+  r.f.pick(q, { label: "A" });
+  await r.f.idle();
+  const settled = r.question(q).settled, news = r.store.reply(q, lake.agent, { text: "The left one is painted." });
+  if (!news.ok) throw Error(news.why);
+  expect(r.f.reports().map(m => m.id)).toEqual([news.id]);
+  r.agents.refuse = d => { on.push(d.card); return ""; };
+  r.f.respond(news.id, { words: "Lovely." });
+  await r.f.idle();
+  expect([on, r.agents.sent.at(-1)!.to, r.agents.sent.at(-1)!.text]).toEqual([[q], lake.agent, "Lovely."]);
+  expect([r.f.reports(), r.question(q).settled]).toEqual([[], settled]);
+});
+
+test("an empty reply, and one to what is no report, is refused and changes nothing", async () => {
+  const r = rig(), lake = r.topic("Lake survey"), id = r.report(lake.agent, "Mapped."), q = r.ask(lake.agent), said = r.store.say({ who: "you", kind: "said", text: "hello" }).id;
+  const how = () => JSON.stringify([r.log(), r.f.reports(), r.store.waiting(), r.question(q)]), before = how();
+  for (const [to, words] of [[id, ""], [id, " \n "], ["nobody", "Good."], ["", "Good."], [q, "Good."], [said, "Good."]] as const) expect(() => r.f.respond(to, { words })).toThrow(/\w/);
+  await r.f.idle();
+  expect([how() === before, r.agents.out()]).toEqual([true, NOTHING]);
+});
+
+test("a report is snoozed with an end like a question, and time brings it back; one that is read or unknown can't be", async () => {
+  const r = rig();
+  r.f.start();
+  const { agent } = r.topic("Lake survey"), [said, bare, read] = ["a", "b", "c"].map(text => r.report(agent, text)) as [Id, Id, Id], until = r.clock.now + HOUR;
+  const how = (id: Id) => ({ until: r.f.snoozes()[id] ?? 0, back: !!r.f.cameBack(id) });
+  r.f.snooze(said, until);
+  r.f.snooze(bare);
+  expect(how(said)).toEqual({ until, back: false });
+  expect(how(bare).until).toBeGreaterThan(r.clock.now);
+  expect(how(bare).until).toBeLessThanOrEqual(r.clock.now + MONTH);
+  r.f.read([read]);
+  for (const [id, end] of [[read, until], ["nobody", until], [said, r.clock.now], [said, r.clock.now + TOO_LONG], [said, NaN]] as const) expect(() => r.f.snooze(id, end)).toThrow(/\w/);
+  expect(how(said).until).toBe(until);
+  r.f.unsnooze(bare);
+  expect(how(bare)).toEqual({ until: 0, back: false });
+  r.f.snooze(bare, until + DAY);
+  r.clock.now = until;
+  await r.restart();
+  expect([how(said), how(bare)]).toEqual([{ until: 0, back: true }, { until: until + DAY, back: false }]);
+  expect(r.f.reports().map(m => m.id)).toEqual([said, bare]);
+});
+
+test("a snoozed report that is read meanwhile, or one that time brought back, leaves nothing behind", async () => {
+  const r = rig();
+  r.f.start();
+  const { agent } = r.topic("Lake survey"), [back, snoozed, replied, stays] = ["a", "b", "c", "d"].map(text => r.report(agent, text)) as [Id, Id, Id, Id], until = r.clock.now + 9 * HOUR;
+  r.f.snooze(back, r.clock.now + HOUR);
+  r.clock.now += HOUR;
+  await r.restart();
+  expect(r.f.cameBack(back)).toBeGreaterThan(0);
+  for (const id of [snoozed, replied, stays]) r.f.snooze(id, until);
+  r.f.read([back, snoozed]);
+  r.f.respond(replied, { words: "Good." });
+  await r.restart();
+  expect([r.f.snoozes(), r.f.cameBack(back)]).toEqual([{ [stays]: until }, 0]);
+  r.clock.now = until;
+  await r.restart();
+  expect(r.f.reports().map(m => m.id)).toEqual([stays]);
+  for (const id of [back, snoozed, replied]) expect(r.f.cameBack(id)).toBe(0);
+});
+
+for (const [where, inTopic] of [["the main chat", false], ["its topic's chat", true]] as const)
+  test(`in ${where} the assistant is told which report is on the screen, with its words also when it is an old one, and hears of a reply that went past it`, async () => {
+    const r = rig(), lake = r.topic("Lake survey"), chat = inTopic ? lake.id : "", old = r.report(lake.agent, "Eleven boats counted."), other = r.report(lake.agent, "Four rafts as well.");
+    r.clock.now += 30 * DAY;
+    for (let i = 0; i < 80; i++) r.store.say({ who: "agent", kind: "note", text: `dug ${i}`, about: [lake.id], agent: lake.agent });
+    await r.f.hear("hello", null, chat);
+    let on = "";
+    r.model.next = [p => { on = p.name("R", "Eleven boats counted."); }];
+    await r.f.hear("was that all?", old, chat);
+    expect(on).toMatch(/^R\d+$/);
+    const screen = (prompt: string) => prompt.split("\n").filter(l => /screen/.test(l)).flatMap(l => l.match(/\bR\d+/g) ?? []);
+    expect(screen(r.model.prompts.at(-1)!)).toEqual([on]);
+    r.f.respond(other, { words: "Sink the rafts.", chat });
+    await r.f.hear("and now?", null, chat);
+    expect(r.model.prompts.at(-1)).toContain("Sink the rafts.");
+    expect(screen(r.model.prompts.at(-1)!)).toEqual([]);
+    await r.f.hear("thanks", null, chat);
+    expect(r.model.prompts.at(-1)).not.toContain("Sink the rafts."); // told once
+  });
+
 // ---- 3, 4: questions ----
 
 test("a picked answer goes to the agent that asked, word for word and without the assistant; the question stays settled whatever comes after", async () => {
@@ -323,18 +475,163 @@ for (const [what, give] of [["an answer", (r: Rig, id: string) => { r.f.pick(id,
     for (const part of ["the right one", "the far one", "A map of the shore", "Eleven boats counted."]) expect(r.agents.started[0]!.prompt).toContain(part);
   });
 
-test("questions come in their order: filed before found, urgent first, then what holds work up, by kind and age; one put off comes last until the next brief", async () => {
+test("questions come in their order: filed before found, urgent first, then what holds work up, by kind and age; snoozed ones come last, by when they are back, and don't ask", () => {
   const r = rig(), { agent } = r.topic("Lake survey"), ask = (text: string, q: object) => { r.clock.now += MIN; return r.ask(agent, { text, ...q }); };
   const ids = {
     found: ask("found", { found: "The whole message.", urgent: true }), look: ask("look", { kind: "look" }), old: ask("old", {}), young: ask("young", {}),
     approval: ask("approval", { kind: "approval" }), blocks: ask("blocks", { kind: "look", blocks: "the rest" }), urgent: ask("urgent", { kind: "look", urgent: true }),
   };
-  const order = () => r.f.queue().map(q => q.asked.text), right = ["urgent", "blocks", "approval", "old", "young", "look", "found"];
-  expect(order()).toEqual(right);
-  r.f.putOff(ids.urgent);
-  expect(order()).toEqual([...right.slice(1), "urgent"]);
-  await r.f.sitDown(true);
-  expect(order()).toEqual(right);
+  const words = (l: { asked: { text: string } }[]) => l.map(q => q.asked.text), right = ["urgent", "blocks", "approval", "old", "young", "look", "found"];
+  expect([words(r.f.queue()), words(r.f.asking())]).toEqual([right, right]);
+  r.f.snooze(ids.urgent, r.clock.now + 2 * HOUR);
+  r.f.snooze(ids.old, r.clock.now + HOUR);
+  const rest = ["blocks", "approval", "young", "look", "found"];
+  expect([words(r.f.queue()), words(r.f.asking())]).toEqual([[...rest, "old", "urgent"], rest]);
+  r.f.unsnooze();
+  expect([words(r.f.queue()), words(r.f.asking())]).toEqual([right, right]);
+});
+
+// ---- snoozed until a time ----
+
+/** About a month: what may be asked for. Where exactly it ends is not said. */
+const MONTH = 28 * DAY, TOO_LONG = 40 * DAY;
+/** How a question stands: until when it is snoozed, whether it asks, and whether time brought it back. */
+const stands = (r: Rig, id: Id) => ({ until: r.f.snoozes()[id] ?? 0, asks: r.f.asking().some(q => q.id === id), back: !!r.f.cameBack(id) });
+const AWAKE = { until: 0, asks: true, back: false };
+
+test("a snooze always has an end: the one that was said, or one Fetch chooses", () => {
+  const r = rig(), { agent } = r.topic("Lake survey"), [said, bare] = [r.ask(agent), r.ask(agent, { text: "And then?" })];
+  r.f.snooze(said, r.clock.now + MONTH);
+  expect(stands(r, said)).toEqual({ until: r.clock.now + MONTH, asks: false, back: false });
+  r.f.snooze(bare);
+  const { until, asks } = stands(r, bare);
+  expect(asks).toBe(false);
+  expect(until).toBeGreaterThan(r.clock.now);
+  expect(until).toBeLessThanOrEqual(r.clock.now + MONTH);
+  expect(r.f.queue()).toHaveLength(2);
+});
+
+test("a snooze that ends in the past, never or too late, or of a question that isn't open, is refused and changes nothing", async () => {
+  const r = rig(), { agent } = r.topic("Lake survey"), ids = ["back", "snoozed", "awake", "settled"].map(text => r.ask(agent, { text })), [back, snoozed, , settled] = ids as [Id, Id, Id, Id];
+  r.f.snooze(back, r.clock.now + HOUR);
+  r.clock.now += HOUR;
+  await r.restart();
+  r.f.snooze(snoozed, r.clock.now + 5 * HOUR);
+  r.f.dismiss(settled);
+  const how = () => JSON.stringify([r.f.snoozes(), ids.map(id => r.f.cameBack(id)), r.f.queue().map(q => q.id)]), before = how(), { now } = r.clock;
+  expect(stands(r, back).back).toBe(true);
+  for (const id of ids.slice(0, 3)) for (const until of [now - HOUR, now, 0, -1, NaN, Infinity, now + TOO_LONG]) expect(() => r.f.snooze(id, until)).toThrow(/\w/);
+  for (const id of [settled, "nobody", ""]) for (const until of [undefined, now + HOUR]) expect(() => r.f.snooze(id, until)).toThrow(/\w/);
+  expect(how()).toBe(before);
+});
+
+test("a snoozed question stays snoozed through a brief, new questions, what its agent changes or says, and a restart", async () => {
+  const r = rig(), lake = r.topic("Lake survey"), id = r.ask(lake.agent), until = r.clock.now + 9 * HOUR, away = { until, asks: false, back: false };
+  r.f.snooze(id, until);
+  const steps: Record<string, () => unknown> = {
+    "a brief": () => r.f.sitDown(true), "a new question": () => r.ask(lake.agent, { text: "Which boat?", urgent: true }), "words on it": () => r.store.reply(id, lake.agent, { text: "The left one is quicker." }),
+    "other choices": () => r.store.revise(id, lake.agent, { text: "Left, right or neither?", options: [{ label: "A", line: "neither" }] }), "a word in its topic's chat": () => r.f.hear("how is it?", null, lake.id), "a restart": () => r.restart(),
+  };
+  for (const [what, step] of Object.entries(steps)) { r.clock.now += HOUR; await step(); expect([what, stands(r, id)]).toEqual([what, away]); }
+  expect(briefs(r)).toBe(1); // it was written
+  expect(r.question(id).asked.text).toBe("Left, right or neither?");
+});
+
+test("while Fetch runs a question is back by itself at the latest twenty seconds after its time, and not before it", () => {
+  const r = rig(), { agent } = r.topic("Lake survey"), [soon, later] = [r.ask(agent), r.ask(agent, { text: "And then?" })], end = r.clock.now + 60_000;
+  // Only the regular look is on a clock of the test's own; the time it reads is the rig's. Nothing may wait in here, as real waits stand still too.
+  jest.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  try {
+    r.f.start();
+    r.f.snooze(soon, end);
+    r.f.snooze(later, end + HOUR);
+    const pass = (ms: number) => { for (let i = 0; i < ms; i += 1000) { r.clock.now += 1000; jest.advanceTimersByTime(1000); } };
+    pass(59_000);
+    expect(stands(r, soon)).toEqual({ until: end, asks: false, back: false });
+    pass(21_000);
+    expect(stands(r, soon)).toEqual({ until: 0, asks: true, back: true });
+    expect(stands(r, later)).toEqual({ until: end + HOUR, asks: false, back: false });
+  } finally { jest.useRealTimers(); }
+});
+
+test("a question whose time was up while Fetch was closed is back at the start, and one whose time isn't stays", async () => {
+  const r = rig(), { agent } = r.topic("Lake survey"), [soon, later] = [r.ask(agent), r.ask(agent, { text: "And then?" })], until = r.clock.now + 3 * HOUR;
+  r.f.snooze(soon, r.clock.now + HOUR);
+  r.f.snooze(later, until);
+  r.clock.now += 2 * HOUR;
+  await r.restart();
+  expect([stands(r, soon), stands(r, later)]).toEqual([{ until: 0, asks: true, back: true }, { until, asks: false, back: false }]);
+  await r.restart();
+  expect(stands(r, soon).back).toBe(true);
+});
+
+test("brought back by the user, one or all, a question doesn't say that time did it; snoozing again takes that away too", async () => {
+  const r = rig(), { agent } = r.topic("Lake survey"), ids = ["a", "b", "c"].map(text => r.ask(agent, { text })), [a, b, c] = ids as [Id, Id, Id], all = () => ids.map(id => stands(r, id)), until = r.clock.now + HOUR;
+  const away = { until, asks: false, back: false };
+  for (const id of ids) r.f.snooze(id, until);
+  r.f.unsnooze(b);
+  expect(all()).toEqual([away, AWAKE, away]);
+  r.f.unsnooze();
+  expect(all()).toEqual([AWAKE, AWAKE, AWAKE]);
+  r.clock.now = until;
+  await r.restart(); // and its old time does nothing any more
+  expect(all()).toEqual([AWAKE, AWAKE, AWAKE]);
+
+  r.f.snooze(a, until + HOUR);
+  r.clock.now += HOUR;
+  await r.restart();
+  expect(stands(r, a)).toEqual({ until: 0, asks: true, back: true });
+  r.f.snooze(a, until + 5 * HOUR);
+  expect(stands(r, a)).toEqual({ until: until + 5 * HOUR, asks: false, back: false });
+  r.f.unsnooze(a);
+  expect([stands(r, a), stands(r, c)]).toEqual([AWAKE, AWAKE]);
+});
+
+/** One question that time brought back and one that is snoozed, both settled then, and another that is still snoozed. */
+async function settledSince(settle: (r: Rig, id: Id) => void) {
+  const r = rig(), { agent } = r.topic("Lake survey"), [back, snoozed, stays] = ["a", "b", "c"].map(text => r.ask(agent, { text })) as [Id, Id, Id], until = r.clock.now + 9 * HOUR;
+  r.f.snooze(back, r.clock.now + HOUR);
+  r.clock.now += HOUR;
+  await r.restart();
+  r.f.snooze(snoozed, until);
+  r.f.snooze(stays, until);
+  expect(stands(r, back).back).toBe(true);
+  for (const id of [back, snoozed]) settle(r, id);
+  await r.f.idle();
+  expect(r.f.queue().map(q => q.id)).toEqual([stays]);
+  return { r, stays, until, kept: () => [r.f.snoozes(), !!r.f.cameBack(back)] };
+}
+for (const [what, settle] of [["answered", (r: Rig, id: Id) => r.f.pick(id, { label: "A" })], ["closed", (r: Rig, id: Id) => r.f.dismiss(id)], ["taken back by its agent", (r: Rig, id: Id) => { r.store.closeQuestion(id); }]] as const)
+  test(`a question that is ${what} is gone from what is kept of snoozes when the next one is snoozed`, async () => {
+    const { r, stays, until, kept } = await settledSince(settle);
+    r.f.snooze(stays, until + HOUR);
+    expect(kept()).toEqual([{ [stays]: until + HOUR }, false]);
+  });
+
+test("a question that is settled leaves no trace in what is kept of snoozes once Fetch has looked again", async () => {
+  const { r, stays, until, kept } = await settledSince((r, id) => r.f.dismiss(id));
+  await r.restart();
+  expect(kept()).toEqual([{ [stays]: until }, false]);
+});
+
+test("questions put off by the version before are snoozed with an end at the first start, none is lost, and later starts don't move the end", async () => {
+  const r = rig(), { agent } = r.topic("Lake survey"), ids = ["a", "b", "c", "d"].map(text => r.ask(agent, { text })), [a, b, c, d] = ids as [Id, Id, Id, Id];
+  r.f.dismiss(d);
+  r.store.keep("later", [c, d, a]); // as that version left it
+  await r.restart();
+  const ends = r.f.snoozes();
+  expect(Object.keys(ends).sort()).toEqual([a, c].sort());
+  for (const at of Object.values(ends)) { expect(at).toBeGreaterThan(r.clock.now); expect(at).toBeLessThanOrEqual(r.clock.now + MONTH); }
+  expect(r.f.queue().map(q => q.id).sort()).toEqual([a, b, c].sort());
+  expect(r.f.asking().map(q => q.id)).toEqual([b]);
+  r.clock.now += MIN;
+  await r.restart();
+  expect(r.f.snoozes()).toEqual(ends);
+  r.clock.now = Math.max(...Object.values(ends));
+  await r.restart();
+  expect(r.f.asking().map(q => q.id).sort()).toEqual([a, b, c].sort());
+  await r.restart();
+  expect(r.f.snoozes()).toEqual({});
 });
 
 /** An agent at rest that ended on a question it did not file, and what the reader makes of it. */
@@ -564,4 +861,103 @@ test("a task goes while its agent works, has stopped only when nobody worked on 
   expect(how()).toBe("stopped");
   r.store.endTask(made.id, "done");
   expect(how()).toBe("done");
+});
+
+test("while Fetch runs a task with every step ticked ends as done once nobody was on it for ten minutes and nothing holds it; no other task ends", () => {
+  const r = rig(), all = [{ text: "dig", done: true }, { text: "fill", done: true }], made: Record<string, Id> = {}, agent: Record<string, Id> = {};
+  /** A task on a topic of its own, with an agent at rest there. */
+  const put = (name: string, source = "agent", steps = all, more: object = {}) => {
+    const t = r.topic(name), m = r.store.setTask({ source, ref: name }, { topic: t.id, agent: t.agent, title: name, steps, ...more });
+    if (!m.ok) throw Error(m.why);
+    made[name] = m.id; agent[name] = t.agent;
+  };
+  for (const [name, source] of [["own", "agent"], ["checklist", "checklist"], ["note", "fetch"], ["asks", "agent"], ["looked after", "agent"], ["works", "agent"], ["run", "labd"]] as const) put(name, source);
+  put("nobody's note", "fetch", all, { agent: "" });
+  put("one left", "agent", [all[0]!, { text: "fill", done: false }]);
+  put("no steps", "agent", []);
+  put("waits", "agent", all, { waits: { on: "you", why: "a go" } });
+  const question = r.ask(agent.asks!), wait = (i: object) => { const o = new Desk(r.store, r.home).run("wait", i as never, r.store.agent(agent["looked after"]!)!); if (!o.ok) throw Error(o.why); };
+  wait({ for: "the marker", minutes: 1440, file: join(r.home, "never") });
+  r.agents.set(agent.works!, "working");
+  r.clock.now += 3 * HOUR;
+  put("just ticked");
+  const ended = () => Object.keys(made).filter(n => r.store.task(made[n]!)!.ended).sort(), OVER = ["checklist", "nobody's note", "note", "own"];
+  // As with the snoozes above: only the regular look is on a clock of the test's own, and nothing may wait in here.
+  jest.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  try {
+    const pass = (ms: number) => { for (let i = 0; i < ms; i += 20_000) { r.clock.now += 20_000; jest.advanceTimersByTime(20_000); } };
+    r.f.start();
+    pass(20_000);
+    expect(ended()).toEqual(OVER);
+    expect(OVER.map(n => r.store.task(made[n]!)!.how)).toEqual(OVER.map(() => "done"));
+    r.agents.set(agent.works!, "idle"); // it worked up to this moment
+    pass(9 * MIN);
+    expect(ended()).toEqual(OVER);
+    pass(2 * MIN);
+    expect(ended()).toEqual([...OVER, "just ticked", "works"].sort());
+    // What held the others was the question, the wait and what it said it waits for: without them they are over too.
+    r.f.dismiss(question);
+    wait({ over: "all" });
+    r.store.setTask({ id: made.waits! }, { waits: null });
+    pass(20_000);
+    expect(ended()).toEqual([...OVER, "just ticked", "works", "asks", "looked after", "waits"].sort());
+    pass(HOUR);
+    expect(["one left", "no steps", "run"].map(n => r.store.task(made[n]!)!.ended)).toEqual([0, 0, 0]);
+  } finally { jest.useRealTimers(); }
+});
+
+test("a task the regular look ended stays its agent's: gone on with, it is open and stays so while there is something in it to do or to wait for", () => {
+  const r = rig(), said = { step: { steps: ["[x] dig", "fill"] }, now: { now: "raking" }, wait: { waits_on: "user", waits_for: "a look" } };
+  const all = Object.entries(said).map(([name, input]) => {
+    const { agent } = r.topic(name), task = (i: object) => { const o = new Desk(r.store, r.home).run("task", i as never, r.store.agent(agent)!); if (!o.ok) throw Error(o.why); };
+    task({ title: name, steps: ["[x] dig"] });
+    return { task, input, id: r.store.tasks().find(t => t.title === name)!.id };
+  });
+  const how = () => all.map(t => r.store.task(t.id)!.how);
+  r.clock.now += HOUR;
+  jest.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  try {
+    const pass = (ms: number) => { for (let i = 0; i < ms; i += 20_000) { r.clock.now += 20_000; jest.advanceTimersByTime(20_000); } };
+    r.f.start();
+    pass(20_000);
+    expect(how()).toEqual(["done", "done", "done"]);
+    for (const t of all) t.task(t.input);
+    pass(5 * MIN);
+    expect(how()).toEqual(["", "", ""]);
+    pass(HOUR); // nobody was on them: the one with nothing left in it is over again, and still its agent's
+    expect(how()).toEqual(["", "done", ""]);
+    all[1]!.task({ end: "failed" });
+    expect(how()).toEqual(["", "failed", ""]);
+    expect(r.store.tasks({ since: 0 })).toHaveLength(3);
+  } finally { jest.useRealTimers(); }
+});
+
+test("a task that lay for over a day while its agent went on with another of its own has stopped, also while that agent works; nothing else that lies has", () => {
+  const r = rig(), made: Record<string, Id> = {}, agent: Record<string, Id> = {}, set = (key: Parameters<Rig["store"]["setTask"]>[0], p: Parameters<Rig["store"]["setTask"]>[1]) => { const m = r.store.setTask(key, p); if (!m.ok) throw Error(m.why); return m.id; };
+  /** A task on a topic of its own, whose agent works there. */
+  const put = (name: string, source = "agent", more: object = {}) => { const t = r.topic(name); r.agents.set(t.agent, "working"); agent[name] = t.agent; made[name] = set({ source, ref: name }, { topic: t.id, agent: t.agent, title: name, ...more }); };
+  /** Another task on the same topic. */
+  const beside = (name: string, source = "agent", who = agent[name]!) => set({ source, ref: `beside ${name}` }, { topic: r.store.task(made[name]!)!.topic, agent: who, title: `Beside ${name}` });
+  const how = () => Object.fromEntries(Object.entries(made).map(([n, id]) => [n, r.f.standing(r.store.task(id)!)]));
+  const LAY = ["own", "checklist", "note", "other is over", "other is older"], NOT = ["moved since", "nothing later", "another agent's", "a run later", "a note later", "is a run"];
+  for (const name of [...LAY, ...NOT]) put(name, ({ checklist: "checklist", note: "fetch", "is a run": "labd" } as Record<string, string>)[name]);
+  put("waits", "agent", { waits: { on: "you", why: "a go" } });
+  const older = [beside("other is older"), beside("nothing later")][0]!;
+  r.clock.now += HOUR;
+  for (const name of ["own", "note", "moved since", "is a run", "waits"]) beside(name);
+  beside("checklist", "checklist");
+  r.store.endTask(beside("other is over"), "done");
+  set({ id: older }, { now: "raking" });
+  beside("another agent's", "agent", r.agents.add("second", r.store.task(made["another agent's"]!)!.topic, "working"));
+  beside("a run later", "labd");
+  beside("a note later", "fetch");
+  r.clock.now += HOUR;
+  set({ id: made["moved since"]! }, { now: "digging" });
+  r.clock.now += HOUR;
+  beside("moved since", "checklist"); // later than its last move, which is within the day
+  const all = (names: string[], as: string) => Object.fromEntries(names.map(n => [n, as]));
+  r.clock.now += DAY - 3 * HOUR - MIN;
+  expect(how()).toEqual({ ...all([...LAY, ...NOT], "going"), waits: "waiting" });
+  r.clock.now += 2 * MIN;
+  expect(how()).toEqual({ ...all(LAY, "stopped"), ...all(NOT, "going"), waits: "waiting" });
 });

@@ -2,8 +2,10 @@
 //! holds an age or a clock that runs, so it changes only when its thing does, and nothing said earlier is ever said differently.
 import type { Live } from "../agents/types";
 import type { Store } from "../store/store";
-import type { Id, Message, Question, Task } from "../store/types";
+import { OWN, type Id, type Message, type Question, type Task } from "../store/types";
 import type { Place } from "../places";
+import { isPlan, overIn, pieceOn, pieces, points, standing } from "../plan";
+import { onIt } from "../ways";
 import type { Runner } from "../settings";
 
 /** What the picture needs besides the store. */
@@ -64,15 +66,18 @@ export function scene(s: Store, a: Around, h: Handles, chat: Id, now: number): M
     const last = s.db.one("select max(at) at from message join about on about.message = message.id where topic = ?", t.id)?.at ?? t.created;
     // One nobody touched for long is only a name: it can be read when it comes up.
     const quiet = t.closed || (!chat && !recent.has(t.id) && now - last > 10 * DAY);
-    L.set(k(t.id), fenced({ title: t.title, ...(t.project && { project: projects.get(t.project) }), ...(t.closed ? { done: true } : quiet ? { quiet_since: clock(last).slice(4, 14) } : { goal: t.goal, status: t.status, next: t.next, folder: t.folder }) }));
+    const piece = pieceOn(s, t.id), plan = isPlan(t) && !t.closed && { planning_thread: true, ...(!quiet && { pieces: pieces(s, t.id).map(p => `${p.text}: ${standing(s, p).state === "draft" ? "not handed off" : standing(s, p).state}`), open: points(s, t.id).filter(p => p.list === "open").map(p => cut(p.text, 160)), parked: points(s, t.id).filter(p => p.list === "parked").length }) };
+    L.set(k(t.id), fenced({ title: t.title, ...plan, ...(piece && { piece_of: k(piece.plan) }), ...(t.project && { project: projects.get(t.project) }), ...(t.closed ? { done: true } : quiet ? { quiet_since: clock(last).slice(4, 14) } : { goal: t.goal, status: t.status, next: t.next, folder: t.folder }) }));
   }
   const live = a.live.filter(l => (chat ? l.topic === chat : l.state !== "idle" && l.state !== "asleep") && known.has(l.topic));
   L.set("agents", live.length ? live.map(l => `${k(l.topic)} ${STATE[l.state]}`).sort().join("; ") : chat ? "none on this topic" : "all at rest");
   for (const [topic, on] of Object.entries(a.crews ?? {})) if (chat ? topic === chat : known.has(topic)) L.set(`agents on ${k(topic)}`, fenced(on.map(x => ({ agent: h.add("G", x.agent), ...(x.subject ? { subject: x.subject } : { first: true }), state: STATE[x.state], ...(chat && x.subject && a.said[x.agent] && { last_said: ends(a.said[x.agent]!.text, 1500) }) }))));
   const waits = Map.groupBy((a.waits ?? []).filter(w => (chat ? w.topic === chat : known.has(w.topic))), w => w.topic);
   for (const [topic, of] of waits) L.set(`agent on ${k(topic)} waits, Fetch will wake it`, fenced(of.map(w => ({ for: w.what, at_the_latest: clock(w.until) }))));
-  for (const q of s.open()) if (!chat || q.topic === chat) L.set(h.add("D", q.id), question(q, s, k));
-  for (const t of s.tasks()) if (!chat || t.topic === chat) L.set(h.add("T", t.id), task(t, k));
+  const snoozed = s.kept<Record<Id, number>>("snoozed", {});
+  // One the planner of its plan sees first isn't the owner's yet.
+  for (const q of s.open()) if (q.held <= now && (!chat || q.topic === chat)) L.set(h.add("D", q.id), question(q, s, k, snoozed[q.id]));
+  for (const t of s.tasks()) if (!chat || t.topic === chat) L.set(h.add("T", t.id), task(t, k, now));
   for (const m of s.chat(chat, { n: 30 })) if (m.kind === "act" && m.chat === chat && m.data.state !== "done") L.set(h.add("A", m.id), fenced({ act: m.text, state: m.data.state, ...(!!m.data.why && { note: m.data.why }) }));
   for (const d of s.db.all("select topic, why, text from delivery where state = 'failed' and changed > ? order by changed", now - DAY)) if (!chat || d.topic === chat) L.set(`undelivered to ${k(d.topic)}`, fenced({ words: cut(d.text, 200), why: d.why }));
   for (const p of a.places) L.set(h.add("F", p.path), fenced({ name: p.name, path: p.path, ...(p.project && { new_work_of_project: p.project }) }));
@@ -81,19 +86,21 @@ export function scene(s: Store, a: Around, h: Handles, chat: Id, now: number): M
   return L;
 }
 
-function question(q: Question, s: Store, k: (id: Id) => string) {
-  const before = q.follows ? s.question(q.follows) : null;
-  return fenced({ topic: k(q.topic), kind: q.kind, question: q.asked.text, options: q.asked.options.map(o => `${o.label}: ${o.line}`), ...(q.asked.pick && { agent_pick: `${q.asked.pick.label}: ${q.asked.pick.why}` }),
-    ...(q.blocks && { blocks: q.blocks }), ...(before?.settled && { follows: { question: cut(before.asked.text, 300), owner: answerOf(before) } }), said_since: s.onCard(q.id).filter(m => m.kind === "said").map(m => cut(m.text, 800)), asked: clock(q.created) });
+function question(q: Question, s: Store, k: (id: Id) => string, snoozed?: number) {
+  const before = q.follows ? s.question(q.follows) : null, over = overIn(s, q.id), ideas = onIt(s, q);
+  return fenced({ topic: k(q.topic), ...(over && { talked_over_in: k(over.plan) }), ...(ideas && { parked_ideas: ideas.map(x => x.text) }), kind: q.kind, question: q.asked.text, options: q.asked.options.map(o => `${o.label}: ${o.line}`), ...(q.asked.pick && { agent_pick: `${q.asked.pick.label}: ${q.asked.pick.why}` }),
+    ...(q.blocks && { blocks: q.blocks }), ...(before?.settled && { follows: { question: cut(before.asked.text, 300), owner: answerOf(before) } }), said_since: s.onCard(q.id).filter(m => m.kind === "said").map(m => cut(m.text, 800)), asked: clock(q.created), ...(snoozed && { snoozed_until: clock(snoozed) }) });
 }
-function task(t: Task, k: (id: Id) => string) {
+function task(t: Task, k: (id: Id) => string, now: number) {
   const done = t.steps.filter(x => x.done).length;
-  return fenced({ topic: k(t.topic), title: t.title, ...(t.steps.length && { steps: `${done} of ${t.steps.length}` }), ...(t.count && { count: `${t.count.done} of ${t.count.total} ${t.count.unit}` }), now: t.now, ...(t.waits && { waits_for: `${t.waits.on === "you" ? "the owner" : t.waits.on}: ${t.waits.why}` }) });
+  return fenced({ topic: k(t.topic), title: t.title, ...(t.steps.length && { steps: `${done} of ${t.steps.length}` }), ...(t.count && { count: `${t.count.done} of ${t.count.total} ${t.count.unit}` }), now: t.now, ...(now - t.moved > DAY && { last_moved: clock(t.moved) }), ...(t.waits && { waits_for: `${t.waits.on === "you" ? "the owner" : t.waits.on}: ${t.waits.why}` }) });
 }
-export function answerOf(q: Question): string {
+/** How it was settled, for whoever has to know whether the owner said so themselves. */
+export const answerOf = (q: Question): string => `${q.rests ? "(their plan answered) " : ""}${saidOf(q)}`;
+export function saidOf(q: Question): string {
   const s = q.settled;
   if (!s) return "";
-  if (s.how !== "answered") return s.how === "closed" ? "closed it without an answer" : "(the agent took it back)";
+  if (s.how !== "answered") return s.how === "closed" ? "closed it without an answer" : q.agent === OWN ? "(it was no longer needed)" : "(the agent took it back)";
   const o = q.asked.options.find(o => o.label === s.option);
   return [o && `${o.label}: ${o.line}`, s.words, !s.words && !o && "(a picture)"].filter(Boolean).join(" — ");
 }
@@ -103,13 +110,14 @@ export function answerOf(q: Question): string {
 export function line(m: Message, s: Store, h: Handles, chat: Id, long: number): string {
   const on = m.about.filter(t => t !== chat).map(t => h.add("K", t)).join(", "), at = clock(m.at), where = m.chat === chat ? "" : m.chat ? ` in the chat of ${h.add("K", m.chat)}` : " in the main chat";
   const pics = m.pictures.length ? { pictures: m.pictures } : {};
-  if (m.kind === "said" && m.who === "you") return `${at} owner${where}: ${fenced(cut(m.text, where ? 200 : 1500))}${m.pictures.length ? ` with pictures ${fenced(m.pictures)}` : ""}`;
+  if (m.data.direct && m.who === "you") return `${at} owner, straight to the agent${on ? ` on ${on}` : ""}, not to you${where}: ${fenced(cut(m.text, where ? 200 : 1500))}`;
+  if (m.kind === "said" && m.who === "you") return `${at} owner${m.data.re ? `, straight to the agent${on ? ` on ${on}` : ""} that brought ${h.add("R", m.data.re as Id)}` : ""}${where}: ${fenced(cut(m.text, where ? 200 : 1500))}${m.pictures.length ? ` with pictures ${fenced(m.pictures)}` : ""}`;
   if ((m.kind === "said" && m.who === "fetch") || m.kind === "brief") return where ? "" : `${at} you: ${fenced(cut(m.text, 1200))}`;
   if (m.kind === "act") return `${at} done${where}: ${fenced({ act: cut(m.text, 160), state: m.data.state })}`;
-  if (m.kind === "settled") { const q = s.question(m.card); return `${at} ${m.who === "agent" ? "an agent took back" : "the owner settled"}${on ? ` on ${on}` : ""}: ${fenced({ question: cut(String(m.data.question ?? ""), 200), ...(q && { owner: cut(answerOf(q), 400) }) })}`; }
+  if (m.kind === "settled") { const q = s.question(m.card); return `${at} ${m.data.rests ? "the plan answered for the owner" : m.who === "agent" ? "an agent took back" : m.who === "fetch" ? "no longer asked" : "the owner settled"}${on ? ` on ${on}` : ""}: ${fenced({ question: cut(String(m.data.question ?? ""), 200), ...(q && { owner: cut(answerOf(q), 400) }) })}`; }
   if (m.kind === "report") return `${at} ${h.add("R", m.id)}, reported${on ? ` on ${on}` : ""}: ${fenced({ text: cut(m.text, long), ...(m.pictures.length && { pictures: m.pictures.length }), ...(!!m.data.offer && { offers: m.data.offer }), ...(m.card && m.card !== m.id && s.question(m.card) && { after_the_owner_answered: cut(s.question(m.card)!.asked.text, 160) }) })}`;
   if (m.kind === "note") return chat ? `${at} noted on the topic: ${fenced({ text: cut(m.text, long), ...pics })}` : "";
-  if (m.kind === "said") return `${at} an agent said on ${on || "this topic"}: ${fenced(cut(m.text, long))}`;
+  if (m.kind === "said") return `${at} an agent said${m.data.direct ? " to the owner" : ""} on ${on || "this topic"}: ${fenced(cut(m.text, m.data.direct && where ? 200 : long))}`;
   return "";
 }
 
@@ -131,7 +139,7 @@ export function opening(s: Store, a: Around, h: Handles, chat: Id, now: number):
 export function since(s: Store, a: Around, h: Handles, chat: Id, now: number, told: Told): { text: string; told: Told } {
   const lines = scene(s, a, h, chat, now), news = s.after(told.seq, 400);
   const changed = [...lines].filter(([k, v]) => told.lines[k] !== v), gone = Object.keys(told.lines).filter(k => !lines.has(k));
-  const log = news.filter(m => (!chat || m.about.includes(chat)) && !(m.chat === chat && m.who !== "agent" && m.kind !== "settled")).map(m => line(m, s, h, chat, 1200)).filter(Boolean);
+  const log = news.filter(m => (!chat || m.about.includes(chat)) && !(m.chat === chat && m.who !== "agent" && m.kind !== "settled" && !m.data.re && !m.data.direct)).map(m => line(m, s, h, chat, 1200)).filter(Boolean);
   const text = changed.length || gone.length || log.length ? ["<data>", ...changed.map(([k, v]) => `${k}: ${v}`), ...(gone.length ? [`No longer there: ${gone.join(", ")}`] : []), ...(log.length ? ["", "Since your last reply:", ...log] : []), "</data>"].join("\n") : "";
   return { text, told: { lines: Object.fromEntries(lines), seq: news.at(-1)?.seq ?? told.seq } };
 }

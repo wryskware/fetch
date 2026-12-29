@@ -5,7 +5,7 @@ last_reviewed: 2026-12-22
 
 # How Fetch works
 
-The program, from what it keeps to what an agent reads. The page has [[page]] of its own, and what comes later is in [[roadmap]]. Fetch was rebuilt from the ground up on 22 December 2026,
+The program, from what it keeps to what an agent reads. The page has [[page]] of its own, and what comes later is in [[roadmap]]. Planning threads are in [[planning]]. Fetch was rebuilt from the ground up on 22 December 2026,
 because its first version stood on the files and the code of Whistle, the inbox it replaces.
 
 ## What Fetch is for
@@ -59,7 +59,9 @@ A question is **open** or **settled**, and nothing in between.
 
 Nothing leads from settled to open. Only an agent that asks opens a question: with `ask_user`, or with new choices in `reply_on_card` on a settled one, which files a new question that follows
 it. Neither goes on from a question of another topic. No text is ever searched for question marks. When the user answers with a question of their own, the agent gets: "This settles the question. If you
-still need the decision, ask again with your explanation in it." The agent is the one who knows whether it still needs it. Choices the new question leaves out are taken over from the one it follows.
+still need the decision, ask again with your explanation in it." The agent is the one who knows whether it still needs it. Choices the new question leaves out are taken over from the one it follows, when both are of the same kind. A chore takes none over, as its card has "Done"; another kind has to bring its own.
+
+A question from a piece of a planning thread is the planner's for two minutes before it is the user's (`held`), and passes to them by the clock alone, so nothing has to run for it. An answer of the planner's names the decision it rests on (`rests`), and is told apart from the user's own everywhere. One that is talked over in a thread stays open and is noted beside the store's tables (`talkedOver`), as is what a thread was begun from (`planFrom`). The card of parked ideas is a question of Fetch's own without answers: each idea has buttons instead.
 
 An answer that can't be delivered because its agent is gone for good goes to a new agent, with the topic's story, and a line in the chat says so.
 
@@ -91,8 +93,14 @@ A task shows **only progress that something measured**:
 | a job's own estimate | "2 h of about 4½ h", drawn as time, not as work done |
 | none of these | the current step and when it last moved. No bar |
 
-Its state is worked out, not claimed: *going* while its agent works; *stopped* when nobody has worked on it for ten minutes and it waits for nothing;
+Its state is worked out, not claimed: *going* while its agent works; *stopped* when nobody has worked on it for ten minutes and it waits for nothing, or when it has not moved for a day while its agent went on with another task;
 *waiting*, with what for: you, another topic, a job, a time. What waited for the user goes on once their words are on their way to its agent. Finished work that waits for somebody's go is *waiting*, and is not shown as done.
+
+**A task leaves the list by itself.** Agents forget to end what they began, and a list with old tasks in it says nothing any more. So:
+- One whose steps are all ticked, that waits for nothing and that nobody has been on for ten minutes, has ended as done. It stays its agent's: when that goes on with it, it is open again.
+- When an agent begins or ends a task, it is told which older ones of its own have not moved for an hour and wait for nothing, so that it ends those that are over.
+- What the assistant notes for an agent stands in only until that agent files a task itself: then the note goes, and the agent is told what it said. Before, both stood side by side, and nobody ever ended the note.
+- One that nobody has touched for a day is still open but out of the left bar. It is there again as soon as its agent goes on with it. Nothing is ended by its age alone: only its agent, the assistant or the user knows whether it is over.
 
 ## The assistant
 
@@ -123,6 +131,11 @@ How such a session behaves was tried first: [[7_Research/2026-12-22_a-lasting-cl
 The tools keep their names and inputs, so nothing has to be relearned: `ask_user`, `report_to_user`, `reply_on_card`, `cards`, `withdraw_card`,
 `topic`, `note`. New: `task`, `wait`, `tell_agent`, `second_agent`, and `follows` on `ask_user`. `reply_on_card` on a settled question is news, unless it brings new choices.
 
+**A report says how the thing works.** The rule stands in one place, the text of `report_to_user` in `mod/hooks/tools.ts`: the mechanism in a few plain sentences, why it is so, and whatever it relies on that the owner may not expect. An agent has it before it when it writes. The planner's and its agents' instructions (`src/planning.ts`) point there; the assistant (`src/assistant/says.ts`) and the lines about earlier reports (`src/earlier.ts`) are told not to drop that last part. Only Claude agents get these tools from Fetch; others need it in their own global instructions.
+
+**A program that is no agent can report.** A watcher that runs as a service has no session, and lending it one would put its words in an agent's mouth. So it says its name and its topic in its environment (`FETCH_PROGRAM`, `FETCH_TOPIC`), like
+everything that says who calls. It can only report: no answer reaches it, so it may not ask. Its report is a card like any other and calls the phone the same way. What the user replies goes to the topic's agent, and nothing tries to wake the program.
+
 ## Several agents on one topic
 
 Measured on 1,615 past messages of the owner: new work that could have run beside what the agent was on came 33 times, nearly always inside one topic. So a topic can have up to three agents (`src/crew.ts`).
@@ -149,13 +162,13 @@ of the user go to the first one. Its "Undo" stops that agent for good, takes bac
 
 ## The left bar
 
-Grouped by project. Each project keeps its place; an orange number shows where something waits; quiet projects fold into one line.
+Grouped by project. Each project keeps its place; an orange number shows where something waits, an indigo one how many reports are unread there, snoozed ones left out; quiet projects fold into one line.
 
 Within a project come first the topics that wait for the user, then those being worked on, each kind in an order that does not change as they move; then the others, the last one heard of first.
 Topics that are done or were quiet for two days fold into "N older". A project where nothing happens at all is only a name in the line "Quiet: …" at the bottom. Topics without a project
 stand under "Other". The topic whose chat is open is always in sight.
 
-Under a topic's name are its tasks (up to three that go on, else the one that ended last, for a day), or its line on where it stands when it has none; then its agents. The rows of agents show
+Under a topic's name are its tasks (up to three that are not over, the one that moved last first), or its line on where it stands when it has none; then its agents. A task that is over is not there: its agent has told of it. "About" above the topic's chat has what was finished since yesterday as one line that opens, without the runs of a source, of which there can be hundreds a day. The rows of agents show
 by themselves while one works or needs a hand, else they are one line, "1 agent, resting", and no line when all are asleep. What the user folds or unfolds stays so. "Hide agents" hides them all.
 
 ## Where jobs and other things come in
@@ -165,10 +178,19 @@ the few calls it may make. There are three:
 
 - **labd**: reads `lab status --json`, which changes nothing. A job belongs to the agent that submitted it, which labd notes from the shell it came
   from, else to the topic whose agent works in the job's folder, else to the project. Builds of a few seconds are left out.
+  What labd's own check of a long run's output found is told to its agent like other trouble, until the agent has noted there what came of it.
 - **web chats**: what claude.ai and ChatGPT hand over through the relay.
 - **Whistle**: see below. It goes away again.
 
 Nothing in the core knows the word labd, so it can become a plugin (see [[roadmap]]).
+
+**A new agent that doesn't show up is asked about.** Fetch knows an agent by its session, and Claude Code asks whether the user trusts a folder before there is one. So the tab waited, the start looked done, and nobody heard of it for hours. Now a new tab writes
+down its program and what it is to do (`src/launch.ts`), and `src/starts.ts` looks after it until its agent is there:
+- When its screen shows that question, the user gets it as a card that names the folder. The yes is given in the tab, and only there: Fetch reads the screen, moves the mark, reads again, and presses Enter once the mark stands on the yes of the same question. It never answers without the
+  user, since a yes lets the folder's own settings and scripts run. A no closes the tab. Whoever answers in the tab itself is not asked any more.
+- Whatever else holds one up, after two minutes a card says that nothing is being done there, shows what the tab shows, and can start it again. An agent with a part of its own has no such card: there the first agent steps in.
+- Until then words to the topic wait for it, no second agent is started beside it, and the topic's own line at the side says that it hasn't started. After a no, words that waited go nowhere, or they would start the next one.
+- Fetch doesn't guess beforehand whether Claude Code will ask. It did, and was wrong: a yes to a folder counts for the plain folders in it, but not for a repository in it, nor for one with settings of its own (Claude Code 2.1.358). So a yes to the folder above all projects spares the user nothing, and the card doesn't offer it.
 
 **A run that ended reaches its agent.** An agent sends off a long run, ends its turn and trusts a timer or a shell of its own to wake it. Those die with its program, or miss the run, and the topic stands still
 until the user asks. So a source hands such news to `src/wakes.ts`, which holds it until the agent has had a turn after it, and wakes the agent when it had none:

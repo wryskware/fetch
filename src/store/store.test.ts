@@ -143,7 +143,7 @@ test("a file from the version before keeps its deliveries, which were all the us
   old.close();
   // As version 2 was: without the column that says whose words they are.
   const file = new Database(path);
-  file.exec("alter table agent drop column subject; alter table agent drop column began; alter table agent drop column over; alter table launch drop column subject; alter table launch drop column began; alter table delivery drop column sender; alter table delivery drop column auto; pragma user_version = 2");
+  file.exec("drop index point_topic; drop table point; alter table topic drop column kind; alter table question drop column held; alter table question drop column note; alter table question drop column rests; alter table launch drop column pid; alter table launch drop column what; alter table launch drop column card; alter table launch drop column told; alter table launch drop column path; alter table agent drop column subject; alter table agent drop column began; alter table agent drop column over; alter table launch drop column subject; alter table launch drop column began; alter table delivery drop column sender; alter table delivery drop column auto; pragma user_version = 2");
   file.close();
   for (let i = 0; i < 2; i++) {
     const store = new Store(path);
@@ -162,8 +162,8 @@ test("a file of version 3 opens with all it had: every agent has the whole of it
   old.launched(7, topic);
   old.close();
   const file = new Database(path);
-  for (const [table, columns] of [["agent", ["subject", "began", "over"]], ["launch", ["subject", "began"]], ["delivery", ["sender"]]] as const) for (const c of columns) file.exec(`alter table ${table} drop column ${c}`);
-  file.exec("pragma user_version = 3");
+  for (const [table, columns] of [["agent", ["subject", "began", "over"]], ["launch", ["subject", "began", "pid", "what", "card", "told", "path"]], ["delivery", ["sender"]]] as const) for (const c of columns) file.exec(`alter table ${table} drop column ${c}`);
+  file.exec("drop index point_topic; drop table point; alter table topic drop column kind; alter table question drop column held; alter table question drop column note; alter table question drop column rests; pragma user_version = 3");
   file.close();
   const store = new Store(path, () => 1_001_000);
   try {
@@ -172,6 +172,59 @@ test("a file of version 3 opens with all it had: every agent has the whole of it
     expect([store.question(card)?.asked.text, store.task(task)?.title]).toEqual(["Dig?", "Shore"]);
     expect([user, news].map(id => store.delivery(id))).toMatchObject([{ text: "Take B.", auto: false, sender: "", state: "waiting" }, { text: "It ended.", auto: true, sender: "" }]);
     expect(store.seen({ provider: "claude", session: "new", pane: 7 })).toMatchObject({ topic, subject: "" });
+  } finally { store.close(); }
+});
+
+test("in a file of version 7 an open chore with the choices of the question it follows loses them and the recommendation, in a form of its own; all else stays, and opening again changes nothing", () => {
+  const path = tempFile(), clock = { now: Date.UTC(2030, 0, 1) }, old = new Store(path, () => clock.now), topic = old.makeTopic({ title: "Lake" }).id, agent = old.seen({ provider: "claude", session: "a", topic }).id;
+  const set = (...labels: string[]) => labels.map(label => ({ label, line: `the ${label}` })), AB = set("A", "B"), CD = set("C", "D"), A = { label: "A", why: "nearer" }, B = { label: "B", why: "drier" };
+  // What an earlier Fetch wrote when it took choices over is what is written when they are given.
+  const ask = (kind: "look" | "direction" | "approval" | "chore", follows = "", options = AB, more: object = { pick: A }) => { clock.now += DAY; return good(old.ask(agent, { kind, text: `${kind} ${clock.now}?`, options, follows, ...more })).id; };
+  const over = (id: string, a: Parameters<Store["answer"]>[1] = { words: "why not both?" }) => { good(old.answer(id, a)); return id; };
+  const revised = (id: string, p: Parameters<Store["revise"]>[2]) => { good(old.revise(id, agent, p)); return id; };
+  const first = over(ask("direction")), turned = over(revised(ask("look"), { options: CD, pick: { label: "D", why: "deep" } })), report = good(old.report(agent, { text: "It is full." })).id, bare = over(ask("look", "", [], {}));
+  const link = over(ask("chore", first)), link2 = over(ask("chore", link), { option: "A" });
+  const taken = {
+    "after a direction": ask("chore", first, AB, { pick: A, pictures: ["/p/sluice.png"], files: ["/p/plan.txt"], blocks: "the digging", urgent: true }),
+    "without a recommendation": ask("chore", first, AB, {}),
+    "with a recommendation of its own": ask("chore", first, AB, { pick: B }),
+    "second in a chain of chores": ask("chore", link),
+    "third in a chain of chores": ask("chore", link2),
+    "reworded since": revised(revised(ask("chore", first), { text: "Open it now." }), { text: "Open it, slowly.", pictures: ["/p/slow.png"] }),
+    "with the newest choices of one that was changed": ask("chore", turned, CD, {}),
+  };
+  const stays = {
+    "with choices of its own": ask("chore", first, CD, {}), "with one more choice": ask("chore", first, set("A", "B", "C")), "with fewer": ask("chore", first, set("A")), "in another order": ask("chore", first, set("B", "A")),
+    "with the same labels for something else": ask("chore", first, [{ label: "A", line: "slowly" }, { label: "B", line: "at once" }]), "given choices of its own since": revised(ask("chore", first), { options: CD, pick: { label: "C", why: "dry" } }),
+    "with choices that the one before had given up": ask("chore", turned), "without choices": ask("chore", first, [], {}), "without choices, like the one before": ask("chore", bare, [], {}), "following nothing": ask("chore"), "following a report": ask("chore", report),
+    "a direction": ask("direction", first), "a look": ask("look", first), "an approval": ask("approval", first),
+    "answered by a choice": over(ask("chore", first), { option: "B" }), "answered in words": over(ask("chore", first)), "closed": ask("chore", first), "taken back": ask("chore", first), first, turned, bare, link, link2,
+  };
+  good(old.closeQuestion(stays.closed));
+  good(old.withdraw(stays["taken back"], agent));
+  const read = (s: Store, of: Record<string, string>) => Object.fromEntries(Object.entries(of).map(([name, id]) => [name, s.question(id)!])), [losing, staying] = [read(old, taken), read(old, stays)];
+  old.close();
+  const file = new Database(path);
+  file.exec("pragma user_version = 7");
+  file.close();
+  const others = () => JSON.stringify((JSON.parse(dump(path)) as [string, unknown][]).filter(([table]) => table !== "question" && table !== "asked")), rest = others();
+  let once = "";
+  for (let i = 0; i < 2; i++) {
+    const store = new Store(path);
+    try {
+      expect(read(store, stays)).toEqual(staying);
+      expect(read(store, taken)).toEqual(Object.fromEntries(Object.entries(losing).map(([name, q]) => [name, { ...q, asked: { ...q.asked, rev: q.asked.rev + 1, at: expect.any(Number), options: [], pick: null } }])));
+      expect(others()).toBe(rest);
+      expect(dump(path)).toBe(once ||= dump(path));
+    } finally { store.close(); }
+  }
+  // They go on like any other: they can be changed, and settled.
+  const store = new Store(path);
+  try {
+    const { "reworded since": id } = taken, { rev } = store.question(id)!.asked;
+    expect(good(store.revise(id, agent, { text: "Open it." })).rev).toBe(rev + 1);
+    good(store.answer(id, { words: "Done" }));
+    expect(store.waiting().map(d => [d.card, d.text])).toContainEqual([id, "Done"]);
   } finally { store.close(); }
 });
 

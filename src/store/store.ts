@@ -3,7 +3,7 @@
 import { basename } from "node:path";
 import { nameFor } from "../projects";
 import { Db, type Row } from "./db";
-import { KINDS, type Agent, type Asked, type Delivery, type Done, type Id, type Message, type MessageKind, type Offer, type Part, type Project, type Question, type Settled, type Step, type Task, type Topic, type Wait, type Who } from "./types";
+import { KINDS, onlyFiles, OWN, type Agent, type Asked, type Delivery, type Done, type Id, type Launched, type Message, type MessageKind, type Offer, type Part, type Project, type Question, type Settled, type Step, type Task, type Topic, type Wait, type Who } from "./types";
 
 const UNNAMED = "Untitled";
 /** Names that differ only in case or spaces are the same name. */
@@ -12,7 +12,7 @@ const no = (why: string) => ({ ok: false, why }) as const;
 const list = (v: unknown): any[] => JSON.parse((v as string | null) ?? "[]");
 const clean = (o: Row) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined));
 
-const asTopic = (r: Row): Topic => ({ id: r.id, project: r.project, title: r.title, titledBy: r.titled_by, goal: r.goal, status: r.status, statusAt: r.status_at, next: r.next, from: r.from, folder: r.folder, created: r.created, closed: r.closed });
+const asTopic = (r: Row): Topic => ({ id: r.id, project: r.project, title: r.title, titledBy: r.titled_by, goal: r.goal, status: r.status, statusAt: r.status_at, next: r.next, from: r.from, folder: r.folder, created: r.created, closed: r.closed, kind: r.kind });
 const asAsked = (r: Row): Asked => ({ rev: r.rev, at: r.at, text: r.text, options: list(r.options), pick: r.pick ? JSON.parse(r.pick) : null, pictures: list(r.pictures), files: list(r.files) });
 const asTask = (r: Row): Task => ({ ...(r as any), steps: list(r.steps), count: r.count && JSON.parse(r.count), time: r.time && JSON.parse(r.time), waits: r.waits && JSON.parse(r.waits) });
 const asDelivery = (r: Row): Delivery => ({ ...(r as any), wants: !!r.wants, auto: !!r.auto, pictures: list(r.pictures) });
@@ -22,6 +22,12 @@ export interface Said { who: Who; kind: MessageKind; text: string; id?: Id; at?:
 export interface Ask { kind: Question["kind"]; text: string; options?: Asked["options"]; pick?: Asked["pick"]; pictures?: string[]; files?: string[]; urgent?: boolean; blocks?: string; follows?: Id; offer?: Offer; found?: string; ships?: boolean }
 export interface Answer { option?: string; words?: string; pictures?: string[]; /** The form of the question that was on the screen. */ rev?: number; wants?: boolean; chat?: Id; to?: Id }
 export interface TaskPatch { title?: string; topic?: Id; project?: Id; agent?: Id; steps?: Step[]; now?: string; count?: Task["count"]; time?: Task["time"]; waits?: Omit<Wait, "since"> | null }
+
+/** Whether a program is there. */
+export function runs(pid: number): boolean { try { return pid > 0 && process.kill(pid, 0); } catch (e) { return (e as { code?: string }).code === "EPERM"; } }
+
+/** The line in the chat that tells of that start, "" when there is none. */
+export function lineOf(l: Pick<Launched, "what">): Id { try { return JSON.parse(l.what).line ?? ""; } catch { return ""; } }
 
 export class Store {
   readonly db: Db;
@@ -121,7 +127,7 @@ export class Store {
   makeTopic(t: { title: string } & Partial<Topic>): Topic {
     return this.change(() => {
       const id = t.id ?? this.db.id(this.clock());
-      this.db.insert("topic", { id, title: t.title.trim() || UNNAMED, titled_by: t.titledBy ?? "agent", ...clean({ project: t.project, goal: t.goal, status: t.status, status_at: t.statusAt, next: t.next, from: t.from, folder: t.folder, closed: t.closed }), created: t.created ?? this.clock() });
+      this.db.insert("topic", { id, title: t.title.trim() || UNNAMED, titled_by: t.titledBy ?? "agent", ...clean({ project: t.project, goal: t.goal, status: t.status, status_at: t.statusAt, next: t.next, from: t.from, folder: t.folder, closed: t.closed, kind: t.kind }), created: t.created ?? this.clock() });
       return this.topic(id)!;
     });
   }
@@ -140,10 +146,18 @@ export class Store {
   /** What was cleared or done is in sight again once somebody goes on with it. */
   private reopen(id: Id) { this.db.run("update topic set closed = 0 where id = ? and closed <> 0", id); }
 
+  /** The agents of a topic that was archived. New words there go to a new agent with a short summary, as each word to an old one costs its whole long session. */
+  retire(topic: Id) { this.change(() => this.keep("retired", [...new Set([...this.kept<Id[]>("retired", []), ...this.agentsOn(topic).map(a => a.id)])].slice(-3000))); }
+  /** This one alone: another takes its place. */
+  replace(agent: Id) { this.change(() => this.keep("retired", [...new Set([...this.kept<Id[]>("retired", []), agent])].slice(-3000))); }
+  retired(agent: Id): boolean { return this.kept<Id[]>("retired", []).includes(agent); }
+  /** They are the ones to talk to again. */
+  recall(agents: Id[]) { this.change(() => { const all = this.kept<Id[]>("retired", []), left = all.filter(a => !agents.includes(a)); if (left.length < all.length) this.keep("retired", left); }); }
+
   /** Takes back a topic that was made for something that then didn't happen. */
   unmake(id: Id) {
     this.change(() => {
-      if (this.agentsOn(id).length || ["question", "delivery", "task"].some(t => this.db.one(`select 1 from ${t} where topic = ?`, id)) || this.db.one("select 1 from message where chat = ?", id)) return;
+      if (this.agentsOn(id).length || ["question", "delivery", "task"].some(t => this.db.one(`select 1 from ${t} where topic = ?`, id)) || this.db.one("select 1 from point where plan = ?", id) || this.db.one("select 1 from message where chat = ?", id)) return;
       for (const t of ["about", "launch"]) this.db.run(`delete from ${t} where topic = ?`, id);
       this.db.run("delete from topic where id = ?", id);
     });
@@ -154,10 +168,19 @@ export class Store {
   agents(): Agent[] { return this.db.all("select * from agent order by joined") as Agent[]; }
   agent(id: Id): Agent | null { return this.db.one("select * from agent where id = ?", id) as Agent | null; }
   agentsOn(topic: Id): Agent[] { return this.db.all("select * from agent where topic = ? order by joined", topic) as Agent[]; }
+  /** Those of them that are sessions: they can hear words and do work. */
+  workersOn(topic: Id): Agent[] { return this.agentsOn(topic).filter(a => !onlyFiles(a)); }
   /** The next new session in this pane was started for this topic, and for one part of it when another is on it already. */
-  launched(pane: number, topic: Id, part: Part = { subject: "", began: "" }) {
-    this.change(() => { this.db.run("delete from launch where pane = ?", pane); this.db.insert("launch", { pane, topic, at: this.clock(), subject: part.subject, began: part.began }); });
+  launched(pane: number, topic: Id, part: Part = { subject: "", began: "" }, own: { pid?: number; what?: string } = {}) {
+    this.change(() => { this.db.run("delete from launch where pane = ?", pane); this.db.insert("launch", { pane, topic, at: this.clock(), subject: part.subject, began: part.began, pid: own.pid ?? 0, what: own.what ?? "" }); });
   }
+  /** Those whose agent has not shown up. One from before Fetch noted the program can't be told from a tab that was closed long ago. */
+  launches(): Launched[] { return this.db.all("select * from launch where pid > 0 order by at") as Launched[]; }
+  /** `again`: its time to show up begins anew. */
+  noteLaunch(pane: number, n: { card?: Id; told?: Launched["told"]; path?: string; again?: boolean }) {
+    this.change(() => { for (const [k, v] of Object.entries({ card: n.card, told: n.told, path: n.path, at: n.again ? this.clock() : undefined })) if (v !== undefined) this.db.run(`update launch set ${k} = ? where pane = ?`, v, pane); });
+  }
+  unlaunch(pane: number) { this.change(() => this.db.run("delete from launch where pane = ?", pane)); }
   /** An agent is there. The first time it goes on `topic`, else on the one its pane was opened for, else on one of its own, which goes by its
    * name until somebody names it better. After that it stays where it is. */
   seen({ pane, ...a }: { provider: string; session: string; pane?: number | null } & Partial<Agent>): Agent {
@@ -166,8 +189,10 @@ export class Store {
       if (!old && pane != null) {
         // Pane numbers are used again, so this counts once, and only for a while.
         const l = this.db.one("select * from launch where pane = ?", pane);
-        if (l && now - l.at < 10 * 60_000 && (!a.topic || a.topic === l.topic)) Object.assign(a, { topic: l.topic, subject: l.subject, began: l.began });
+        if (l && (now - l.at < 10 * 60_000 || runs(l.pid)) && (!a.topic || a.topic === l.topic)) Object.assign(a, { topic: l.topic, subject: l.subject, began: l.began });
         this.db.run("delete from launch where pane = ?", pane);
+        // Whatever the chat said about its start, it is there now.
+        if (l) { const line = lineOf(l as Launched), m = this.message(line); if (m?.kind === "act" && (l.told || m.data.state === "failed")) this.amend(line, { state: "done", why: undefined }); }
       }
       const t = old && a.name && a.name !== old.name ? this.topic(old.topic) : null;
       if (t?.titledBy === "agent" && t.title === (old!.name || UNNAMED)) this.setTopic(t.id, "agent", { title: a.name });
@@ -181,6 +206,8 @@ export class Store {
   }
   /** The agent a line in the log set going beside another, null while it has not shown up. */
   begunBy(line: Id): Agent | null { return line ? (this.db.one("select * from agent where began = ?", line) as Agent | null) : null; }
+  /** Whether that agent is held up by a question the user has not answered yet. */
+  launchAsks(line: Id): boolean { return !!this.db.one("select 1 from launch where began = ? and told = 'trust'", line); }
   /** When a tab said that it starts that agent, 0 when none did or the agent is there. */
   launchOf(line: Id): number { return this.db.one("select at from launch where began = ?", line)?.at ?? 0; }
   /** Its part of the topic is finished or was taken back. */
@@ -229,6 +256,12 @@ export class Store {
     return this.db.all(`select 'message' "of", id, 0 rev, pictures, files from message where pictures <> '[]' or files <> '[]' union all select 'asked', question, rev, pictures, files from asked where pictures <> '[]' or files <> '[]'`)
       .map(r => ({ ...(r as any), pictures: list(r.pictures), files: list(r.files) }));
   }
+  /** Everything that shows files, with when it was said and when it was read or settled, 0 for not yet. `asks`: it waits for a yes. */
+  showing(): { of: "message" | "asked"; id: Id; card: Id; at: number; done: number; asks: boolean; paths: string[] }[] {
+    return this.db.all(`select 'message' "of", id, card, at, data ->> 'read' done, data ->> 'state' = 'asking' asks, pictures, files from message where pictures <> '[]' or files <> '[]'
+      union all select 'asked', question, question, asked.at, settled_at, 0, pictures, files from asked join question on question.id = asked.question where pictures <> '[]' or files <> '[]'`)
+      .map(r => ({ of: r.of, id: r.id, card: r.card, at: r.at, done: Number(r.done) || 0, asks: !!r.asks, paths: [...list(r.pictures), ...list(r.files)] }));
+  }
   /** The same files, at another place. */
   moveFiles(w: { of: "message" | "asked"; id: Id; rev: number; pictures: string[]; files: string[] }) {
     this.change(() => {
@@ -268,7 +301,11 @@ export class Store {
     return this.read(this.db.all(`select * from message where ${where} and at < ? and at >= ? order by at, seq`, ...v, before, last?.at ?? 0));
   }
   /** What agents reported between two moments, oldest first. */
-  reports(from: number, before = Number.MAX_SAFE_INTEGER, most = 500): Message[] { return this.read(this.db.all("select * from (select * from message where kind = 'report' and at >= ? and at < ? order by at desc, seq desc limit ?) order by at, seq", from, before, most)); }
+  reports(from: number, before = Number.MAX_SAFE_INTEGER, most = 500): Message[] { return this.read(this.db.all("select * from (select * from message where kind = 'report' and at >= ? and at < ? and coalesce(json_extract(data, '$.under'), '') = '' order by at desc, seq desc limit ?) order by at, seq", from, before, most)); }
+  /** Reports after a place in the log that the user has not read, urgent ones first, else as they came. */
+  unread(seq: number, most = 1e6): Message[] { return this.read(this.db.all("select * from message where kind = 'report' and seq > ? and data ->> 'read' is null order by data ->> 'urgent' is null, at, seq limit ?", seq, most)); }
+  /** The user is done with these reports. */
+  markRead(ids: Id[]) { this.change(() => { for (const id of ids) this.db.run("update message set data = json_set(data, '$.read', ?) where id = ? and kind = 'report' and data ->> 'read' is null", this.clock(), id); }); }
   /** When each topic was last heard of. */
   touched(): Map<Id, number> { return new Map(this.db.all("select topic, max(at) at from about join message on message.id = about.message group by topic").map(r => [r.topic, r.at])); }
   /** The last thing said about a topic, "" when nothing was. */
@@ -293,11 +330,13 @@ export class Store {
   private readQuestions(rows: Row[]): Question[] {
     return rows.map(r => {
       const settled: Settled | null = r.how ? { how: r.how, at: r.settled_at, rev: r.settled_rev, option: r.option ?? "", words: r.words ?? "", pictures: list(r.answer_pictures) } : null;
-      return { id: r.id, topic: r.topic, agent: r.agent, kind: r.kind, urgent: !!r.urgent, blocks: r.blocks, follows: r.follows, found: r.found, ships: !!r.ships, created: r.created, settled,
+      return { id: r.id, topic: r.topic, agent: r.agent, kind: r.kind, urgent: !!r.urgent, blocks: r.blocks, follows: r.follows, found: r.found, ships: !!r.ships, held: r.held, note: r.note, rests: r.rests, created: r.created, settled,
         asked: asAsked(this.db.one("select * from asked where question = ? and rev = ?", r.id, r.rev)!) };
     });
   }
   question(id: Id): Question | null { return this.readQuestions(this.db.all("select * from question where id = ?", id))[0] ?? null; }
+  /** Whether a question was asked since then that goes on from this card. */
+  followed(card: Id, since: number): boolean { return !!this.db.one("select 1 from question where follows = ? and created >= ?", card, since); }
   open(): Question[] { return this.readQuestions(this.db.all("select * from question where how is null order by created")); }
   settled(o: { topic?: Id; since?: number; most?: number } = {}): Question[] {
     return this.readQuestions(this.db.all(`select * from question where how is not null and settled_at >= ? ${o.topic ? "and topic = ?" : ""} order by settled_at desc limit ?`, ...(o.topic ? [o.since ?? 0, o.topic] : [o.since ?? 0]), o.most ?? 60));
@@ -310,12 +349,15 @@ export class Store {
       if (!who) return no("no such agent");
       if (!a.text.trim()) return no("a question needs words");
       if (!KINDS.includes(a.kind)) return no(`kind is one of ${KINDS.join(", ")}`);
-      if (a.follows && !before) return no(`there is no question ${a.follows} to follow`);
-      if (before && before.agent !== agent && before.topic !== who.topic) return no(`${a.follows} belongs to another topic`);
+      const card = before ? null : a.follows ? this.message(a.follows) : null;
+      if (a.follows && !before && !card) return no(`there is no card ${a.follows} to follow`);
+      if (before ? before.agent !== agent && before.topic !== who.topic : card && card.agent !== agent && !card.about.includes(who.topic)) return no(`${a.follows} belongs to another topic`);
       if (before && !before.settled) return no(`${a.follows} is still open: change it with reply_on_card instead of asking beside it`);
-      // What it leaves out is taken from the question it follows, so an explanation alone is enough to ask again.
-      const again = before && !a.options?.length ? before.asked : null;
-      const options = again?.options ?? a.options ?? [], pick = a.pick ?? again?.pick ?? null;
+      // What it leaves out is taken from the question it follows, so an explanation alone is enough to ask again. That is only so for the same question:
+      // the answers to another kind don't fit, and a chore has "Done".
+      const again = before && !a.options?.length && a.kind !== "chore" && a.kind === before.kind ? before.asked : null;
+      const options = again?.options ?? a.options ?? [], pick = options.length ? a.pick ?? again?.pick ?? null : null;
+      if (before && !options.length && a.kind !== "chore" && a.kind !== before.kind) return no(`give the options: ${a.follows} was of another kind (${before.kind}), so its options are not taken over. Only a chore can go without`);
       const bad = this.choices(options, pick);
       if (bad) return no(bad);
       this.reopen(who.topic);
@@ -323,6 +365,24 @@ export class Store {
       this.form(id, { rev: 1, at, text: a.text, options, pick, pictures: a.pictures ?? [], files: a.files ?? [] });
       this.say({ id, at, who: "agent", kind: "asked", text: a.text, about: [who.topic], agent, card: id, pictures: a.pictures, files: a.files, data: a.offer ? { offer: a.offer } : {} });
       return { ok: true, id };
+    });
+  }
+  /** A question of Fetch's own on a topic. Its answer goes to nobody: whoever asked looks at how it was settled. */
+  askOwn(topic: Id, a: Pick<Ask, "kind" | "text" | "options" | "pick" | "blocks">): Id {
+    return this.change(() => {
+      const at = this.clock(), id = this.db.id(at);
+      this.reopen(topic);
+      this.db.insert("question", { id, topic, agent: OWN, kind: a.kind, urgent: false, blocks: a.blocks ?? "", follows: "", found: "", ships: false, created: at });
+      this.form(id, { rev: 1, at, text: a.text, options: a.options ?? [], pick: a.pick ?? null, pictures: [], files: [] });
+      this.say({ id, at, who: "agent", kind: "asked", text: a.text, about: [topic], agent: OWN, card: id });
+      return id;
+    });
+  }
+  /** What Fetch asked is no question any more. */
+  takeBack(id: Id) {
+    this.change(() => {
+      const q = this.question(id);
+      if (q && !q.settled && q.agent === OWN) this.settle(q, { how: "withdrawn", at: this.clock(), rev: q.asked.rev, option: "", words: "", pictures: [] }, "fetch");
     });
   }
   private choices(options: Asked["options"], pick: Asked["pick"]) {
@@ -343,7 +403,7 @@ export class Store {
       const other = this.others(q, agent);
       if (other) return no(other);
       const options = p.options?.length ? p.options : q.asked.options, fresh = !!p.options?.length;
-      const pick = p.pick ?? (options.some(o => o.label === q.asked.pick?.label) ? q.asked.pick : null), bad = this.choices(options, pick);
+      const pick = options.length ? p.pick ?? (options.some(o => o.label === q.asked.pick?.label) ? q.asked.pick : null) : null, bad = this.choices(options, pick);
       if (bad) return no(bad);
       const rev = q.asked.rev + 1;
       this.form(id, { rev, at: this.clock(), text: p.text?.trim() || q.asked.text, options, pick, pictures: fresh || p.pictures?.length ? p.pictures ?? [] : q.asked.pictures, files: fresh || p.files?.length ? p.files ?? [] : q.asked.files });
@@ -352,9 +412,9 @@ export class Store {
     });
   }
 
-  private settle(q: Question, s: Settled, by: Who, chat: Id = "", to: Id = ""): Message {
-    this.db.set("question", q.id, { how: s.how, settled_at: s.at, settled_rev: s.rev, option: s.option, words: s.words, answer_pictures: s.pictures });
-    return this.say({ at: s.at, who: by, kind: "settled", chat, text: s.words, about: [q.topic], card: q.id, agent: by === "agent" ? q.agent : "", to, pictures: s.pictures, data: { how: s.how, option: s.option, question: q.asked.text } });
+  private settle(q: Question, s: Settled, by: Who, chat: Id = "", to: Id = "", rests = ""): Message {
+    this.db.set("question", q.id, { held: 0, ...(rests && { rests }), how: s.how, settled_at: s.at, settled_rev: s.rev, option: s.option, words: s.words, answer_pictures: s.pictures });
+    return this.say({ at: s.at, who: by, kind: "settled", chat, text: s.words, about: [q.topic], card: q.id, agent: by === "agent" ? q.agent : "", to, pictures: s.pictures, data: { how: s.how, option: s.option, question: q.asked.text, ...(rests && { rests }) } });
   }
   /** Whatever the user answers settles it, and is on its way to the agent. */
   answer(id: Id, a: Answer): Done<{ delivery: Id }> {
@@ -365,8 +425,33 @@ export class Store {
       if (a.option && !option) return no("its choices have changed");
       if (option && rev !== q.asked.rev && this.formOf(id, rev)?.options.find(o => o.label === a.option)?.line !== option.line) return no("its choices have changed");
       if (!option && !words && !a.pictures?.length) return no("the answer was empty");
+      if (q.agent === OWN && !option) return no("Fetch itself asks that, so pick one of its answers");
       const m = this.settle(q, { how: "answered", at: this.clock(), rev: this.formOf(id, rev) ? rev : q.asked.rev, option: option?.label ?? "", words, pictures: a.pictures ?? [] }, "you", a.chat, a.to);
+      if (q.agent === OWN) return { ok: true, delivery: "" };
       return { ok: true, delivery: this.send({ topic: q.topic, agent: q.agent, text: [option && `${option.label}: ${option.line}`, words].filter(Boolean).join(" — "), message: m.id, card: id, wants: a.wants, pictures: a.pictures }) };
+    });
+  }
+  /** The same by what the user decided before, `rests`. Their hand is not in it, and nothing that is told of it says so. */
+  answerBy(id: Id, a: { option: string; words: string; rests: string; sender: Id; text: string }): Done<{ delivery: Id }> {
+    return this.change(() => {
+      const q = this.question(id);
+      if (!q || q.settled) return no("that question is no longer open");
+      const m = this.settle(q, { how: "answered", at: this.clock(), rev: q.asked.rev, option: a.option, words: a.words, pictures: [] }, "agent", "", "", a.rests);
+      return { ok: true, delivery: this.send({ topic: q.topic, agent: q.agent, sender: a.sender, text: a.text, message: m.id, card: id }) };
+    });
+  }
+  /** Keeps an open question from the user until then, 0 to let them have it now. */
+  holdBack(id: Id, until: number) { this.change(() => this.db.run("update question set held = ? where id = ? and how is null", until, id)); }
+  /** What the user reads beside it. */
+  noteOn(id: Id, note: string) { this.change(() => this.db.run("update question set note = ? where id = ? and how is null", note, id)); }
+  /** A report goes to a planning thread and not to the user, or, without one, to the user after all. */
+  hand(report: Id, plan: Id | null) {
+    this.change(() => {
+      const m = this.message(report);
+      if (m?.kind !== "report") return;
+      const { under: _, read: __, ...data } = m.data;
+      this.db.set("message", report, { data: plan ? { ...data, under: plan, read: this.clock() } : data });
+      if (plan) this.tag(report, [plan]);
     });
   }
   formOf(id: Id, rev: number): Asked | null { const r = this.db.one("select * from asked where question = ? and rev = ?", id, rev); return r && asAsked(r); }
@@ -382,7 +467,7 @@ export class Store {
   /** Why a question is not this agent's to change, "" when it is. One whose agent has gone or is done is for the first agent of the topic. */
   private others(q: Question, agent: Id): string {
     const me = this.agent(agent), asker = this.agent(q.agent);
-    return q.agent === agent ? "" : me?.topic !== q.topic ? "it belongs to another topic" : me.subject || (asker?.subject && !asker.over) ? "it is the question of another agent on this topic; tell that one with tell_agent" : "";
+    return q.agent === agent ? "" : q.agent === OWN ? "it is Fetch's own question to the user" : me?.topic !== q.topic ? "it belongs to another topic" : me.subject || (asker?.subject && !asker.over) ? "it is the question of another agent on this topic; tell that one with tell_agent" : "";
   }
   withdraw(id: Id, agent: Id): Done {
     return this.change(() => {
@@ -427,11 +512,22 @@ export class Store {
         return { ok: true, id: said.id, as: "changed" };
       }
       if (r.options?.length) {
-        const asked = this.ask(agent, { kind: q?.kind ?? "direction", text: r.text, options: r.options, pick: r.pick, pictures: r.pictures, files: r.files, follows: q ? card : "", blocks: q?.blocks, urgent: q?.urgent });
+        const asked = this.ask(agent, { kind: q?.kind ?? "direction", text: r.text, options: r.options, pick: r.pick, pictures: r.pictures, files: r.files, follows: card, blocks: q?.blocks, urgent: q?.urgent });
         return asked.ok ? { ...asked, as: "asked" } : asked;
       }
       const news = this.report(agent, { ...r, card, to: card });
       return news.ok ? { ...news, as: "news" } : news;
+    });
+  }
+  /** The user's words to the agent that brought a report. With them it is read. */
+  respond(report: Id, a: { words: string; pictures?: string[]; chat?: Id; wants?: boolean }): Done<{ delivery: Id }> {
+    return this.change(() => {
+      const m = this.message(report), words = a.words.trim(), topic = m?.about[0], card = m?.card || report;
+      if (m?.kind !== "report" || !topic) return no("there is no such report");
+      if (!words && !a.pictures?.length) return no("the reply was empty");
+      const said = this.say({ who: "you", kind: "said", chat: a.chat, text: words, about: [topic], card, pictures: a.pictures, data: { re: report } });
+      this.markRead([report]);
+      return { ok: true, delivery: this.send({ topic, agent: m.agent, text: words, message: said.id, card, wants: a.wants, pictures: a.pictures }) };
     });
   }
   notes(topic: Id): Message[] { return this.read(this.db.all("select * from message where kind = 'note' and id in (select message from about where topic = ?) order by at, seq", topic)); }
@@ -456,16 +552,16 @@ export class Store {
   // ---- words on their way ----
 
   /** Puts words on their way to an agent and gives their id. */
-  send(d: { topic: Id; text: string; agent?: Id; message?: Id; card?: Id; wants?: boolean; pictures?: string[]; auto?: boolean; sender?: Id }): Id {
+  send(d: { topic: Id; text: string; agent?: Id; message?: Id; card?: Id; wants?: boolean; pictures?: string[]; auto?: boolean; sender?: Id; /** What Fetch has to say beside them. */ aside?: string }): Id {
     return this.change(() => {
       const now = this.clock(), id = this.db.id(now);
       if (!d.sender && !d.auto) this.reopen(d.topic);
       // An agent isn't woken when its question is closed, so it hears of it now.
       const last = d.agent ? this.db.one("select max(created) at from delivery where agent = ?", d.agent)?.at ?? 0 : 0;
       const shut = d.agent ? this.db.all("select id, (select text from asked where question = id and asked.rev = question.rev) text from question where agent = ? and how = 'closed' and settled_at >= ?", d.agent, last) : [];
-      this.db.insert("delivery", { aside: shut.map(q => `The user closed your question ${q.id} without an answer: "${q.text}"`).join("\n"), id, topic: d.topic, agent: d.agent ?? "", message: d.message ?? "", card: d.card ?? "", text: d.text, wants: !!d.wants, auto: !!d.auto, sender: d.sender ?? "", pictures: d.pictures ?? [], created: now, changed: now });
+      this.db.insert("delivery", { aside: [d.aside, ...shut.map(q => `The user closed your question ${q.id} without an answer: "${q.text}"`)].filter(Boolean).join("\n"), id, topic: d.topic, agent: d.agent ?? "", message: d.message ?? "", card: d.card ?? "", text: d.text, wants: !!d.wants, auto: !!d.auto, sender: d.sender ?? "", pictures: d.pictures ?? [], created: now, changed: now });
       // What waited for the user has their word now, and its agent goes on.
-      if (d.agent && !d.auto && !d.sender) this.db.run("update task set waits = null, moved = ? where topic = ? and agent = ? and ended = 0 and waits ->> 'on' = 'you'", now, d.topic, d.agent);
+      if (d.agent && !d.auto && (!d.sender || d.card)) this.db.run("update task set waits = null, moved = ? where topic = ? and agent = ? and ended = 0 and waits ->> 'on' = 'you'", now, d.topic, d.agent);
       // Whoever gives it more to do, its part goes on.
       if (d.agent && !d.auto) this.partOver(d.agent, 0);
       return id;
@@ -481,22 +577,26 @@ export class Store {
     });
   }
   /** Answers that could not be delivered since a moment, and that no line tells of yet. */
-  lost(since: number): Delivery[] { return this.db.all("select * from delivery d where state = 'failed' and card <> '' and changed >= ? and not exists (select 1 from message where kind = 'act' and (data ->> 'delivery' = d.id or data ->> 'carries' = d.id))", since).map(asDelivery); }
+  lost(since: number): Delivery[] { return this.db.all("select * from delivery d where state = 'failed' and (card <> '' or message in (select id from message where data ->> 'direct')) and changed >= ? and not exists (select 1 from message where kind = 'act' and (data ->> 'delivery' = d.id or data ->> 'carries' = d.id))", since).map(asDelivery); }
   delivery(id: Id): Delivery | null { const r = this.db.one("select * from delivery where id = ?", id); return r && asDelivery(r); }
   /** Whether words went to an agent, or began to, in the last so many milliseconds. */
   justSent(agent: Id, ms: number): boolean { return !!this.db.one("select 1 from delivery where agent = ? and state <> 'failed' and changed > ? limit 1", agent, this.clock() - ms); }
+  /** What the user said somewhere else that was passed on to this topic, the newest few, oldest first. */
+  passedOn(topic: Id, most = 3): Message[] { return this.read(this.db.all(`select * from (select * from message where who = 'you' and kind = 'said' and chat <> ? and (id in (select message from delivery where topic = ? and message <> '')
+    or id in (select act."to" from message act join about on about.message = act.id where about.topic = ? and act.kind = 'act' and act."to" <> '' and act.data ->> 'do' = 'tell' and act.data ->> 'state' in ('doing', 'done'))) order by at desc, seq desc limit ?) order by at, seq`, topic, topic, topic, most)); }
   waiting(): Delivery[] { return this.db.all("select * from delivery where state = 'waiting' order by created").map(asDelivery); }
   /** The latest words for an agent, oldest first. */
   deliveriesTo(agent: Id, most = 200): Delivery[] { return this.db.all("select * from (select * from delivery where agent = ? order by created desc, rowid desc limit ?) order by created", agent, most).map(asDelivery); }
   /** The user's last words that reached an agent. */
   lastTo(agent: Id): Delivery | null { const r = this.db.one("select * from delivery where agent = ? and not auto and sender = '' and state in ('sent', 'arrived') order by changed desc limit 1", agent); return r && asDelivery(r); }
   /** `agent` is the one it went to, when that is another than it was meant for. What has arrived stays arrived. */
-  mark(id: Id, state: Delivery["state"], why = "", agent?: Id): Done {
+  /** `most`: so high the tries are counted, for words that wait for something that may take long. */
+  mark(id: Id, state: Delivery["state"], why = "", agent?: Id, most = Infinity): Done {
     return this.change(() => {
       const d = this.delivery(id);
       if (!d) return no("no such delivery");
       if (d.state === "arrived") return { ok: true };
-      this.db.set("delivery", id, { state, why, agent, tries: d.tries + (state === "arrived" ? 0 : 1), changed: this.clock() });
+      this.db.set("delivery", id, { state, why, agent, tries: Math.max(d.tries, Math.min(most, d.tries + (state === "arrived" ? 0 : 1))), changed: this.clock() });
       return { ok: true };
     });
   }
@@ -510,6 +610,10 @@ export class Store {
   }
   task(id: Id): Task | null { const r = this.db.one("select * from task where id = ?", id); return r && asTask(r); }
   taskOf(source: string, ref: string): Task | null { const r = this.db.one("select * from task where source = ? and ref = ?", source, ref); return r && asTask(r); }
+  /** The task an agent filed last, also when it has ended. */
+  newestOf(agent: Id): Task | null { const r = this.db.one("select * from task where agent = ? and source = 'agent' order by created desc, rowid desc limit 1", agent); return r ? asTask(r) : null; }
+  /** Whether its agent has gone on with another task of its own since it last moved this one. */
+  movedOn(t: Task): boolean { return !!t.agent && !!this.db.one("select 1 from task where agent = ? and id <> ? and moved > ? and source in ('agent', 'checklist') limit 1", t.agent, t.id, t.moved); }
   /** Makes a task, or changes the one of that id, or of that name at its source. */
   setTask(key: { id: Id } | { source: string; ref?: string }, p: TaskPatch): Done<{ id: Id }> {
     return this.change(() => {
@@ -542,6 +646,12 @@ export class Store {
       return { ok: true };
     });
   }
+
+  /** Ends a task whose steps are all ticked for an agent that didn't. It stays the agent's: who goes on with it finds it open again. */
+  tickOff(id: Id): Done { return this.change(() => { this.keep("ticked", [...this.kept<Id[]>("ticked", []).filter(x => x !== id), id].slice(-200)); return this.endTask(id, "done"); }); }
+  /** Those of an agent that ended that way in the last day. */
+  tickedOff(agent: Id): Task[] { return this.kept<Id[]>("ticked", []).flatMap(id => this.task(id) ?? []).filter(t => t.agent === agent && t.ended > this.clock() - 864e5); }
+  untick(id: Id) { this.change(() => { this.keep("ticked", this.kept<Id[]>("ticked", []).filter(x => x !== id)); this.db.run("update task set ended = 0, how = '' where id = ?", id); }); }
 
   // ---- what stays ----
 

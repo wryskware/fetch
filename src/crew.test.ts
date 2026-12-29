@@ -188,6 +188,24 @@ test("an agent whose tab opened but that never showed up is a start that failed:
   expect({ lines: r.acts().filter(m => m.data.do === "second").map(m => m.data.state), told: got(r, agent, "No other agent was started on “the birds”") }).toEqual({ lines: ["failed", "failed"], told: 1 });
 });
 
+for (const comes of [true, false]) test(`while the user is asked whether they trust the folder of an agent with a part, the first one isn't told that it failed, however long that takes; after the yes ${comes ? "it comes up and has its part" : "it has its time again, and then the first one has the part, with no second question"}`, async () => {
+  const { r, topic, agent, second } = busy();
+  r.agents.start = async s => { r.agents.started.push(s); r.agents.opens(7, s.topic, { state: "asks", asks: s.folder }, s.line, s.part); return { ok: true as const, note: "" }; };
+  await second("map of the lake");
+  await r.f.starts.look();
+  const [q, ...more] = r.store.open(), line = () => r.acts().find(m => m.data.do === "second")!.data.state, told = () => got(r, agent, "That part is yours"), looks = async (minutes: number) => { for (let i = 0; i < minutes; i += 3) { await pass(r, 3 * MIN); await r.f.starts.look(); } };
+  expect([q!.topic, q!.kind, more]).toEqual([topic, "approval", []]);
+  await looks(60);
+  expect([r.store.open().map(x => x.id), line(), told()]).toEqual([[q!.id], "doing", 0]);
+  r.f.pick(q!.id, { label: "A" });
+  await r.f.idle();
+  await looks(6);
+  expect([r.agents.trusted.length, r.store.open(), line(), told()]).toEqual([1, [], "doing", 0]);
+  if (comes) expect(r.store.agent(r.agents.up(7, "mapper"))).toMatchObject({ topic, subject: "map of the lake" });
+  await looks(15);
+  expect([r.store.open(), line(), told(), r.agents.started.length]).toEqual([[], comes ? "done" : "failed", comes ? 0 : 1, 1]);
+});
+
 test("three at most also when the assistant and an agent ask at the same moment, while the first of them still starts", async () => {
   const { r, agent, desk, ids } = await crew("map of the lake");
   let go!: () => void;
@@ -432,4 +450,36 @@ test("what is still being looked at when Fetch closes touches nothing after that
   await Bun.sleep(5);
   expect(touched).toEqual([]);
   tab.resolve({ ok: true, note: "" });
+});
+
+// ---- a program that reports is no agent ----
+
+/** A program reports on a topic, as the last one that is heard of there. */
+function reports(r: Rig, topic: string) {
+  r.clock.now += MIN;
+  return r.report(r.store.seen({ provider: "program", session: `Backup@${topic}`, topic, name: "Backup" }).id, "The disk is full.");
+}
+
+test("the first agent of a topic is never a program, though it was the last to be heard of", async () => {
+  const r = rig(), lake = r.topic("Lake survey"), empty = r.topic("Backups", false);
+  for (const t of [lake, empty]) reports(r, t.id);
+  expect([r.f.crew.first(lake.id)?.id, r.f.crew.first(empty.id)]).toEqual([lake.agent, null]);
+  r.agents.set(lake.agent, "gone");
+  expect(r.f.crew.first(lake.id)?.id).toBe(lake.agent);
+});
+
+test("where only a program reported there is nobody to talk to, and the reason is that no agent has worked there", () => {
+  const r = rig(), { id } = r.topic("Backups", false);
+  reports(r, id);
+  expect(() => r.f.talk.switch(id, true)).toThrow("No agent has worked on this topic yet");
+});
+
+for (const after of [false, true]) test(`words to an archived topic without a folder of its own start a new agent where the last one worked${after ? ", also when a program reported since" : ""}`, async () => {
+  const r = rig(), folder = r.folder("work/lake"), topic = r.store.makeTopic({ title: "Lake survey", titledBy: "you" }).id;
+  r.store.seen({ provider: "claude", session: "old", topic, name: "old", folder });
+  r.store.retire(topic);
+  if (after) reports(r, topic);
+  r.f.start();
+  await says(r, "The shore is wrong.", ["tell", n => ({ topic: n("K", "Lake survey") })]);
+  expect(r.agents.started.map(s => [s.topic, s.folder])).toEqual([[topic, folder]]);
 });

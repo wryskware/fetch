@@ -12,7 +12,8 @@ export function launch(file: string, env: Env): never {
   const pane = Number(env.CORGI_PANE);
   try {
     const store = new Store(l.db);
-    if (pane) store.launched(pane, l.topic, l.part);
+    // The agent takes the place of this program, and so its number.
+    if (pane) store.launched(pane, l.topic, l.part, { pid: process.pid, what: JSON.stringify({ ...l, folder: process.cwd() }) }); // The path without links is the one Claude Code asks about.
     store.close();
   } catch (e) { console.error(`Fetch could not note which topic this is for: ${(e as Error).message}`); } // the agent is worth more than the note
   const bin = Bun.which(corgiBin(env), { PATH: env.PATH ?? "" });

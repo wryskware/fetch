@@ -88,6 +88,7 @@ function progress(job: Row, spec: Row, old: Task | null, how: Task["how"], now: 
   if (parts.some(t => t.test_failed)) words.push("a test failed");
   const slow = running && (parts.some(t => number(t.overrun_level) && t.overrun_level >= 1)
     || (time && time.spent >= Math.max(3 * time.expected, 1_800_000))), hangs = running && parts.some(t => number(t.idle_s) && t.idle_s >= 900);
+  if (running && found(job)) words.push("a check found something to look at");
   if (slow) words.push("far over its estimate");
   if (hangs) words.push("seems to hang");
   return { title, now: words.filter(Boolean).join(", "), time, count, waits: waits ? { on: "job" as const, why } : null };
@@ -98,6 +99,12 @@ function changed(t: Task, p: TaskPatch) {
   return t.title !== p.title || t.now !== p.now || t.topic !== p.topic || t.agent !== p.agent || t.project !== p.project
     || t.waits?.why !== p.waits?.why || t.waits?.on !== p.waits?.on || t.time?.expected !== p.time?.expected
     || t.count?.done !== p.count?.done || t.count?.total !== p.count?.total;
+}
+
+/** What labd's own check of the output (a small model beside the job's criteria) last found wrong, until its agent said what came of it. */
+function found(job: Row) {
+  const c = row(job.check) ? job.check : {};
+  return number(c.level) && line(c.why) && !line(c.came_of) ? { level: c.level, met: c.verdict === "answered", why: line(c.why), line: line(c.evidence) } : null;
 }
 
 /** What the agent that submitted it may wait for. */
@@ -116,6 +123,11 @@ function tell(o: Outside, job: Row, spec: Row, how: Task["how"], now: number) {
     if (how || !so) o.over(key);
     else o.news({ key, agent: own.id, at: now, kind: "trouble", short: `the run ${name} ${so.split(":")[0]}`, words: `${said} ${so}.` });
   }
+  const check = found(job), last = row(job.check) && number(job.check.level) ? job.check.level : 0;
+  if (check && !how)
+    o.news({ key: `labd ${ref} check ${check.level}`, agent: own.id, at: now, kind: "trouble", short: `the run ${name} ${check.met ? "may have its answer already" : "may be off track"}`,
+      words: `${said} was checked by labd's small model, which ${check.met ? "thinks its question is already answered" : "thinks it is off track"}: ${check.why}${check.line ? ` The line: ${check.line.slice(0, 300)}` : ""} It can be wrong, and it stopped nothing: look at the output and decide. Then note what came of it: lab checks ${ref} --came-of stopped|changed|nothing|false-alarm` });
+  else if (last) o.over(`labd ${ref} check ${last}`);
   const at = number(job.finished) ? job.finished * 1000 : now;
   if (how !== "done" && how !== "failed") return;
   const why = how === "failed" && (line(job.reason) || line(job.summary)), out = line(job.out) || line(spec.out);

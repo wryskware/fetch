@@ -5,6 +5,6 @@
   "private": true,
   "license": "MIT",
   "type": "module",
-  "scripts": { "test": "bun test src", "check": "tsc --noEmit", "demo": "bun src/main.ts --demo --open", "live": "bun src/main.ts --live --open" },
+  "scripts": { "test": "bun test src", "check": "tsc --noEmit", "demo": "bun src/main.ts --demo --open", "live": "bun src/main.ts --live --open", "panels": "bun src/testing/panels.ts" },
   "devDependencies": { "@types/bun": "^1.4.5", "typescript": "^7.0.2" }
 }

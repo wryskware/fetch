@@ -2,9 +2,12 @@
 //! rules: it shows how the page behaves, not how well the assistant understands. Its tools are the real ones, called the real way.
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { Wrote } from "./agents/line";
 import type { Agents, Live, Start } from "./agents/types";
 import type { ClaudeOptions, Doing, Turned } from "./assistant/claude";
 import { databaseIn } from "./home";
+import { answer, ask as askFirst, check, passOn } from "./oversee";
+import { finish, go, isPlan, nameOf, pieceOn, pieces, points, saw, write } from "./plan";
 import { MODELS, Settings } from "./settings";
 import { Store } from "./store/store";
 import type { Done, Id, Part } from "./store/types";
@@ -52,6 +55,28 @@ const AFTER: Record<string, { text: string; pictures?: string[] }> = {
   "tilt B": { text: "9 degrees it is. I turned the case so that the marks end up under the feet, where nobody sees them." },
 };
 
+/** What an agent says when it is talked to directly, one after the other. */
+const TALK = [
+  `Mostly the stopping. A heavy boat keeps going after you let go, and you start to plan for that. Turning slowly alone just feels sluggish.
+
+So I would leave the turn as it is and let it glide longer: about three boat lengths instead of one. Does that match what you had in mind?`,
+  `Then the glide should come from the hull and not be one number for all. The small one would stop within its own length, the big one in three.
+
+What about the middle one: closer to the small one, or halfway between?`,
+  `Good, that settles it. I'll build it that way and try it with the tide, which pushes the big hull the most. You'll find it on a card when there is something to sail.`,
+];
+
+/** What the planner of a new thread says, and what it writes down with it. */
+const PLANS = [
+  { text: `Two ways to go about it: make the smallest thing that shows whether it's any fun, or settle first how it fits with the rest. I'd start small.
+
+What would tell you that it worked?`, plan: { open: [{ text: "What would tell you that it worked?", why: "Somebody tries it and wants to go on", asking: true }], parked: [{ text: "How it fits with the rest of the harbour" }] } },
+  { text: `That's a good test, and it is in the plan now. I looked at the folder: most of what a first version needs is there already.
+
+So I'd cut it in two: a version you can try, and what you find out with it. Shall it go off like this?`, plan: { drop: ["O1"], decided: [{ text: "The first version is small, and somebody tries it before anything is added.", why: "What people do with it tells more than what we think of it" }], piece: [{ text: "A first version to try", done: "you can open it in the harbour and play it for a minute" }, { text: "What to change after trying it", done: "three people have tried it, and it is written down what they did", behind: "A first version to try" }] } },
+  { text: "Taken in. The plan is as you see it there; nothing else in it changes with that.", plan: {} },
+];
+
 class DemoAgents implements Agents {
   private live: Live[] = [];
   private heard = new Set<() => void>();
@@ -83,6 +108,8 @@ class DemoAgents implements Agents {
       const to = this.live.find(l => l.id === d.agent) ?? this.live.find(l => l.topic === d.topic);
       if (!to) { this.store.mark(d.id, "failed", "no agent has worked on this topic yet"); continue; }
       this.store.mark(d.id, "arrived", "", to.id);
+      if (this.store.message(d.message)?.data.direct) { this.answers(to.id); continue; }
+      if (isPlan(this.store.topic(to.topic))) { this.oversees(to.id); continue; }
       this.work(to.id, ["Reading your words", "Editing files", "Trying it"], () => {
         const after = d.card && AFTER[`${to.id.split(":")[1]} ${this.store.question(d.card)?.settled?.option}`];
         if (d.card) this.store.reply(d.card, to.id, after ? { text: after.text, pictures: after.pictures?.map(shot) } : { text: "Done the way you put it." });
@@ -92,9 +119,49 @@ class DemoAgents implements Agents {
       });
     }
   }
+  /** What a planner does when Fetch tells it that something came up. */
+  private oversees(id: Id) {
+    this.work(id, ["Reading the plan", "Looking at what changed", "Opening the pictures"], () => {
+      const s = this.store, me = s.agent(id)!, all = pieces(s, me.topic);
+      for (const q of s.open()) if (q.held && all.some(p => p.topic === q.topic)) passOn(s, me, q.id, `The plan leaves this open. I would take ${q.asked.pick?.label ?? "what its agent suggests"}.`);
+      for (const p of all) if (p.over && !p.checked) check(s, me, nameOf(p), "I opened it and saw what done means for myself. That it holds for longer than a minute I have only from its agent.");
+    });
+  }
+  private talked = 0;
+  /** How far the talk in a planning thread is. */
+  private planned = new Map<Id, number>();
+  private wrote = new Set<(agent: Id, w: Wrote) => void>();
+  /** Writes its answer word by word, as a model does. */
+  private answers(id: Id) {
+    const topic = this.live.find(l => l.id === id)!.topic, plans = isPlan(this.store.topic(topic)), step = PLANS[Math.min(this.planned.get(topic) ?? 0, PLANS.length - 1)]!;
+    if (plans) {
+      this.planned.set(topic, (this.planned.get(topic) ?? 0) + 1);
+      this.later(900, () => { saw(this.store, topic); write(this.store, topic, step.plan); saw(this.store, topic); });
+    }
+    const words = (plans ? step.text : TALK[this.talked % TALK.length]!).split(/(?<= )/), before = this.live.find(l => l.id === id)!, key = `${topic}.${plans ? `p${this.planned.get(topic)}` : ++this.talked}`;
+    this.set(id, { state: "working", line: "Reading your words", mark: "thinking" });
+    let at = 0;
+    words.forEach((_, i) => this.later(1100 + 45 * i, () => { at ||= Date.now(); for (const f of this.wrote) f(id, { id: key, at, text: words.slice(0, i + 1).join(""), done: i === words.length - 1 }); }));
+    this.later(1300 + 45 * words.length, () => this.set(id, { state: before.state === "working" ? "working" : "idle", line: before.line, mark: before.mark }));
+  }
+  listen() {}
+  talk() {}
+  lined() { return true; }
+  hears(f: (agent: Id, w: Wrote) => void) { this.wrote.add(f); return () => { this.wrote.delete(f); }; }
+  starting() { return false; }
+  async arrivals() { return { ok: true as const, all: [] }; }
+  async trust() { return { ok: true as const }; }
+  async startAgain() { return { ok: true as const }; }
   copies() { return true; }
   async changed() { return []; }
+  async tokens() { return 0; }
   async start(s: Start): Promise<Done<{ note: string }>> {
+    if (isPlan(this.store.topic(s.topic))) {
+      const id = this.add(`planner${++this.n}`, s.topic, "", "idle");
+      write(this.store, s.topic, { title: (/The user now says:\n> (.*)/.exec(s.prompt)?.[1] ?? "").replace(/^(i want|i'd like|maybe|let's|can we) /i, "").replace(/[.,!?].*$/, "").slice(0, 40).replace(/^./, c => c.toUpperCase()) || "Something new" });
+      this.answers(id);
+      return { ok: true, note: "" };
+    }
     const id = this.add(`new${++this.n}`, s.topic, s.runner, "working", "Reading the brief", "thinking", 0, s.part);
     const task = this.store.setTask({ source: "agent" }, { topic: s.topic, agent: id, title: this.store.topic(s.topic)!.title, steps: ["Look at what is there", "Build it", "Try it"].map(text => ({ text, done: false })) });
     const tick = (n: number) => task.ok && this.store.setTask({ id: task.id }, { steps: ["Look at what is there", "Build it", "Try it"].map((text, i) => ({ text, done: i < n })) });
@@ -103,6 +170,7 @@ class DemoAgents implements Agents {
     this.work(id, ["Reading the brief", "Looking through the folder", "Building", "Building", "Trying it", "Trying it"], () => {
       tick(3);
       if (task.ok) this.store.endTask(task.id, "done");
+      if (pieceOn(this.store, s.topic)) finish(this.store, s.topic, "Built, and tried in the harbour. What done means holds.");
       this.store.report(id, /lighthouse/i.test(this.store.topic(s.topic)!.title) ? { text: "The lighthouse stands at the end of the pier, and its light goes round.", pictures: [shot("lighthouse.png")] } : { text: "The first version is there. Say what you would change." });
     });
     return { ok: true, note: "" };
@@ -193,6 +261,50 @@ function past(path: string): { store: Store; agents: DemoAgents } {
   store.report(a.save, { text: "Saves now survive a crash. I killed the game 200 times while it was saving, and every save opened again. The most lost was 40 seconds of play." });
   when(1 * HOUR);
   asked(a.save, { kind: "approval", text: "May I delete the 214 old save copies? The new format has read all of them without an error. This can't be undone.", options: [{ label: "A", line: "Delete them now: 3.1 GB comes back" }, { label: "B", line: "Keep them for a month, then ask again" }], pick: { label: "B", why: "The space isn't needed yet, and a month of play would show anything the test missed." } });
+  when(3 * 24 * HOUR);
+  // Thought through and handed off: one piece is finished, two are at work, and one waits.
+  const storms = store.makeTopic({ kind: "plan", project: harbour, title: "Storms at sea", titledBy: "agent", folder: "/demo/harbour" }).id;
+  when(2.6 * HOUR);
+  const planner = agents.add("planner", storms, "", "idle"), put = (w: Parameters<typeof write>[2]) => { const r = write(store, storms, w); if (!r.ok) throw Error(r.why); };
+  const talk = (who: "you" | "agent", text: string, ago: number) => { when(ago); store.say({ who, kind: "said", chat: storms, text, agent: planner, data: { direct: true } }); };
+  talk("you", "i want storms but im not sure how mean they should be. maybe you can lose the boat?", 2.6 * HOUR);
+  talk("agent", "You could, but then most people would stay in port, and the storm is something you never see. What if it costs you time and a torn sail instead? You still limp home with a story.", 2.59 * HOUR);
+  put({ goal: "Weather you prepare for: a storm should make you choose between the short way and the safe one.", decided: [{ text: "Boats never sink. A storm costs time and sails.", why: "Losing a boat you trimmed for an hour isn't fun" }, { text: "You see it coming two minutes ahead, in the sky and in the gulls.", why: "No warning text on the screen" }, { text: "It runs at 60 frames on the old laptop.", why: "Waves may get simpler far out" }] });
+  talk("you", "yeah ok no sinking. oh and at some point lightning should light up the whole harbour, thatd be great", 2.55 * HOUR);
+  put({ parked: [{ text: "Lightning lights up the harbour" }, { text: "Rain on the deck, with sound" }] });
+  talk("agent", `Parked, so it isn't lost. Then the plan needs one more thing from you: **can you sail around a storm, or does it reach every boat at sea?**
+
+- **Around it**, if you read the sky early. That rewards watching the weather, and needs a storm that has a place on the map.
+- **Everywhere at once.** Much simpler, but then there is nothing to choose, only to sit through.
+
+I'd go with around it. It is what makes your goal true. I looked at the wave code, and waves can already differ by place, so it is less work than it sounds.`, 2.54 * HOUR);
+  talk("you", "around it. and the other boats should run for port, thats how you notice", 2.5 * HOUR);
+  put({ decided: [{ text: "You can sail around a storm.", why: "Reading the sky early should pay off" }, { text: "Other boats run for port before it comes." }], piece: [
+    { text: "Waves that differ by place", done: "two boats 200 m apart ride different waves, at 60 frames on the old laptop" }, { text: "Sky and gulls that warn you", done: "five people out of five see it coming two minutes ahead" },
+    { text: "Torn sails and a slow way home", done: "a torn sail costs a third of your speed and can be mended in port" }, { text: "The storm that moves", done: "you can sail around it, and the other boats run for port", behind: "Torn sails and a slow way home" }] });
+  talk("agent", "Both are in the plan. Boats running for port also saves us a warning sound.\n\nThat leaves nothing open that would hold work up. I'd cut it into four pieces. The first three can go on side by side. The storm itself waits for the sails, since it tears them.", 2.49 * HOUR);
+  talk("you", "good, send them off", 2.4 * HOUR);
+  saw(store, storms);
+  const cut = points(store, storms).filter(p => p.list === "piece"), begun = go(store, storms, cut.map(p => p.id));
+  if (!begun.ok) throw Error(begun.why);
+  const piece = (i: number, session: string, status: string, state: Live["state"], doing = "", mark: Live["mark"] = "") => {
+    const p = cut[i]!, t = store.makeTopic({ project: harbour, title: p.text, titledBy: "fetch", folder: "/demo/harbour", from: storms }).id, m = store.say({ who: "fetch", kind: "act", chat: storms, text: `Started “${p.text}”`, about: [storms, t], data: { state: "done", do: "piece", undo: t, detail: `Done when ${p.done}` } });
+    store.setTopic(t, "fetch", { status });
+    store.db.set("point", p.id, { topic: t, line: m.id });
+    return { t, a: agents.add(session, t, "Opus high", state, doing, mark, 5 * MIN) };
+  };
+  const waves = piece(0, "waves", "Two boats 200 m apart ride different waves, at 63 frames", "asleep"), gulls = piece(1, "gulls", "", "working", "Watching when the gulls leave", "tool"), sails = piece(2, "sails", "", "working", "Tearing the first sail", "thinking");
+  when(30 * MIN);
+  finish(store, waves.t, "Two boats 200 m apart ride different waves, and the old laptop holds 63 frames.", waves.a);
+  const me = store.agent(planner)!, fine = (r: { ok: boolean; why?: string }) => { if (!r.ok) throw Error(r.why); };
+  /** An agent of a piece asks, which the planner sees first. */
+  const first = (agent: Id, q: Parameters<Store["ask"]>[1]) => { const r = askFirst(store, agent, q); if (!r.ok) throw Error(r.why); return r.id; };
+  when(26 * MIN);
+  fine(check(store, me, "P1", "I sailed two boats 200 m apart: the near one rides a swell of two metres, the far one barely moves. I ran it on the old laptop's settings and saw 61 to 63 frames. How it does with ten boats I have only from its agent."));
+  when(24 * MIN);
+  const warn = first(gulls.a, { kind: "direction", text: "Should a line of text say that a storm is coming, for those who miss the gulls?", options: [{ label: "A", line: "No text: the sky and the gulls are the warning" }, { label: "B", line: "A small line at the top, two minutes ahead" }], pick: { label: "B", why: "Two of five people looked at the water and missed the gulls." } });
+  when(23 * MIN);
+  fine(answer(store, me, warn, { by: "D2", option: "A", words: "Make the gulls louder instead, so that those who look at the water hear them." }));
   const task = (p: Parameters<Store["setTask"]>[1], source = "agent", ref = "") => { const r = store.setTask({ source, ref }, p); if (!r.ok) throw Error(r.why); return r.id; };
   const steps = (done: number, ...l: string[]) => l.map((text, i) => ({ text, done: i < done }));
   when(40 * MIN);
@@ -209,11 +321,19 @@ function past(path: string): { store: Store; agents: DemoAgents } {
   store.say({ who: "fetch", kind: "said", chat: boats, text: "It has that now, and the drift numbers from this morning.", to: you, about: [boats] });
   when(3 * MIN);
   task({ topic: boats, agent: a.hull, title: "Heavier hulls", steps: steps(2, "Measure how the hulls turn now", "Heavier big hull", "Quick small hull", "Drift tests", "A build you can play") });
+  task({ topic: gulls.t, agent: gulls.a, title: "Sky and gulls", steps: steps(1, "The sky turns two minutes ahead", "Gulls leave the water", "Five people try it") });
+  task({ topic: sails.t, agent: sails.a, title: "Torn sails", steps: steps(2, "A sail that tears", "A third less speed", "Mending in port", "A look at it from the pier") });
+  when(2 * MIN);
+  const torn = first(sails.a, { kind: "direction", text: "What happens to a torn sail when somebody quits before they reach port?", blocks: "mending in port", options: [{ label: "A", line: "It is still torn when they come back" }, { label: "B", line: "It is mended overnight, for a little money" }], pick: { label: "A", why: "It is what the save holds now." } });
+  when(MIN);
+  fine(passOn(store, me, torn, "The plan says a storm costs time and sails, but not for how long. I would take **B**: you limp home with a story, and don't begin the next evening with a slow boat."));
+  when(3 * MIN);
   task({ topic: sea, title: "sea-large", time: { spent: 2 * HOUR, expected: 4.5 * HOUR }, now: "on the big machine" }, "labd", "job-1");
   wait(store, { agent: a.sea, topic: sea, what: "the large sea, to try it on the old laptop", until: now + 5 * HOUR, run: "job-1" });
   store.setTask({ source: "agent", ref: "site" }, { topic: front, title: "New pictures", waits: { on: "agent", why: "the night harbour" } });
   when(0);
   store.keep("told", { seq: 0, at: now - 8 * HOUR });
+  store.keep("cardsFrom", 0);
   store.close();
   // From here on with the clock of the day.
   const open = new Store(path), on = new DemoAgents(open);
@@ -248,6 +368,7 @@ class Script {
     if (!said) { reply = "Fish come back at dawn: that run ended in the night, so I woke its agent, and it tried the last level. Saves now survive a crash, 200 kills in a row. The boats have their lanterns, and the larger sea is still baking."; about = [...this.known].filter(([k, v]) => /^K\d/.test(k) && /^(Saves|Boats|Fish|Bigger)/.test(v.title)).map(([k]) => k); }
     else if (held && /\b(yes|ok|sure|go)\b/.test(w)) { await this.tool("settle_held", { act: held, yes: true }); reply = "Done."; }
     else if (seen && option) { on({ step: "acting" }); await this.tool("answer", { question: seen, option, ...(w.length > 3 && { words }) }); reply = "Its agent has that, and goes on."; about = [q.topic]; }
+    else if (/\b(not sure|what if|thinking|wonder)\b/.test(w)) { const k = this.topic(w); await this.tool("offer_plan", { title: words.replace(/^.*?\b(what if|about|whether|if)\s+/i, "").replace(/[.?!]+$/, "").slice(0, 60).replace(/^./, c => c.toUpperCase()), ...(k && { topic: k }) }); reply = "That is worth thinking through before anybody builds it: it changes more than one thing."; about = k ? [k] : []; }
     else if (/\b(how|what|where|which|why)\b.*\?|status|going on/.test(w)) { const k = this.topic(w); reply = k ? `${this.known.get(k).title}: ${(this.known.get(k).status ?? "nothing new").replace(/^./, (c: string) => c.toLowerCase())}. ${this.known.get(k).next ? `Next: ${this.known.get(k).next.toLowerCase()}.` : ""}` : "Three things wait for you: the night sky, the old saves and the keyboard's tilt. The boats and the larger sea are being worked on."; about = k ? [k] : []; }
     else if (/\b(buy|order|publish|post|delete)\b/.test(w)) { const k = this.topic(w); on({ step: "acting" }); await this.tool(k ? "tell" : "start", { ...(k ? { topic: k } : { title: words.slice(0, 40), folder: "/demo/harbour" }), ask_first: /buy|order/.test(w) ? "money" : /delete/.test(w) ? "irreversible" : "public", ask: `Shall I go ahead with "${words.slice(0, 80)}"?` }); reply = "That can't be taken back, so I'm asking first."; about = k ? [k] : []; }
     else if (/^(remember|always|never|from now on)\b/.test(w)) { await this.tool("remember", { words }); reply = "I'll keep to that."; }
@@ -267,7 +388,7 @@ export function demo(dir: string) {
   // A real settings file, in the demo's own folder.
   const path = join(dir, "config.json"), opus = MODELS.opus;
   writeFileSync(path, JSON.stringify({ assistant: { model: opus, effort: "low" }, reader: { model: MODELS.haiku, effort: "low" }, agents: [{ name: "Opus high", agent: "claude", model: opus, effort: "high", for: "ordinary work" }, { name: "Opus low", agent: "claude", model: opus, effort: "low", for: "quick, clear work" }, { name: "Astra high", agent: "codex", model: "gpt-6.3-astra", effort: "high", for: "3D models, and a second opinion" }],
-    default: "Opus high", folders: { harbour: "/demo/harbour", keyboard: "/demo/keyboard" }, relay: "", adobeFonts: "" }, null, 2));
+    default: "Opus high", folders: { harbour: "/demo/harbour", keyboard: "/demo/keyboard" }, relay: "", adobeFonts: "", address: "", updatesFrom: "" }, null, 2));
   const file = new Settings(path);
-  return { store, agents, file, settings: () => file.now(), assistant: { now: () => file.now().assistant, set: (a: string) => void file.setAssistant(a) }, notice: () => file.error, sort: undefined, readable: (paths: string[]) => paths.filter(p => p.startsWith("/demo/")), open: (o: ClaudeOptions) => new Script(o) };
+  return { store, agents, file, settings: () => file.now(), assistant: { now: () => file.now().assistant, set: (a: string) => void file.setAssistant(a) }, notice: () => file.error, sort: undefined, earlier: undefined, finished: undefined, readable: (paths: string[]) => paths.filter(p => p.startsWith("/demo/")), open: (o: ClaudeOptions) => new Script(o) };
 }

@@ -4,7 +4,7 @@
 import { mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { atEnd, cleanUp, deferred, picture, rig as page, settle, tempHome, until, type Turn } from "./testing/page-rig";
+import { atEnd, cleanUp, deferred, HOUR, picture, rig as page, settle, tempHome, until, type Turn } from "./testing/page-rig";
 import { Updates, type UpdatesOptions } from "./updates";
 
 let dir: string, root: string, clock: number;
@@ -253,18 +253,19 @@ test("a restart does not wait for a brief", async () => {
 
 // ---- 4: what lives on over it ----
 
-test("questions put off are still put off after a restart, in their order; bringing them back holds over the next one", async () => {
-  const start = () => page({ dir, file: true }), seen = (r: ReturnType<typeof start>) => r.page.kept().queue.map(q => [q.question, q.later]);
-  const first = start(), { agent } = first.topic("Lake survey");
-  const [a, b] = ["a", "b", "c"].map(text => { first.clock.now += 1000; const q = first.store.ask(agent, { kind: "look", text }); if (!q.ok) throw Error(q.why); return q.id; });
-  first.fetch.putOff(b!);
-  first.fetch.putOff(a!);
+test("snoozed questions are still snoozed after a restart, by when they are back; bringing them back holds over the next one", async () => {
+  const start = () => { const r = page({ dir, file: true }); r.clock.now = now; r.fetch.start(); return r; }, seen = (r: ReturnType<typeof start>) => r.page.kept().queue.map(q => [q.question, q.later]);
+  const now = Date.now(), first = start(), { agent } = first.topic("Lake survey");
+  const [a, b] = ["a", "b", "c"].map((text, i) => { first.clock.now = now - 5000 + i * 1000; const q = first.store.ask(agent, { kind: "look", text }); if (!q.ok) throw Error(q.why); return q.id; });
+  first.clock.now = now;
+  first.fetch.snooze(a!, now + 2 * HOUR);
+  first.fetch.snooze(b!, now + HOUR);
   await first.end();
   const again = start();
-  expect(seen(again)).toEqual([["c", false], ["b", true], ["a", true]]);
-  again.fetch.bringBack();
+  expect(seen(again)).toEqual([["c", 0], ["b", now + HOUR], ["a", now + 2 * HOUR]]);
+  again.fetch.unsnooze();
   await again.end();
-  expect(seen(start())).toEqual([["a", false], ["b", false], ["c", false]]);
+  expect(seen(start())).toEqual([["a", 0], ["b", 0], ["c", 0]]);
 });
 
 test("a picture pasted before a restart still goes with a message after it", async () => {

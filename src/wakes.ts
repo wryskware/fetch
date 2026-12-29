@@ -1,7 +1,7 @@
 //! News an agent needs to go on and that nothing else may bring it: a run of its own ended, or is in trouble, while the agent was at rest. Its own timers,
 //! shells and notices die with its program or miss a run; this holds each piece until the agent has had a turn after it, and wakes it when it had none.
 import type { Fetch } from "./fetch";
-import type { Id } from "./store/types";
+import { isRun, type Id } from "./store/types";
 
 export interface News {
   key: string;
@@ -60,9 +60,9 @@ export class Wakes {
   private old(at: number) { return this.s.clock() - at > FRESH; }
   /** Whether something will move its work on: the user, a run it follows, a wait, or words on their way. */
   private held(agent: Id, topic: Id) {
-    const s = this.s, own = ["agent", "checklist", "fetch"];
+    const s = this.s;
     return this.f.waits.of(agent).length > 0 || s.open().some(q => q.agent === agent) || s.waiting().some(d => d.topic === topic) || s.held().some(m => m.about.includes(topic))
-      || s.tasks({ topic }).some(t => (!t.agent || t.agent === agent) && (t.waits?.on === "you" || !own.includes(t.source)));
+      || s.tasks({ topic }).some(t => (!t.agent || t.agent === agent) && (t.waits?.on === "you" || isRun(t)));
   }
 
   /** It is no longer worth telling. When it comes back it counts again, unless it was told. */
@@ -106,7 +106,7 @@ export class Wakes {
     // One that stopped for the user's own hand goes on by that, and one that was just sent words by those.
     const free = () => { const state = live()?.state ?? "needs"; return state !== "needs" && (asked || (state !== "working" && !this.s.justSent(agent, BEGIN))) && !this.s.topic(topic.id)?.closed; };
     if (!free()) return;
-    const trouble = due.some(k => k.kind === "trouble"), goes = () => this.s.tasks({ topic: topic.id }).some(t => t.agent === agent && !t.ended && !["agent", "checklist", "fetch"].includes(t.source));
+    const trouble = due.some(k => k.kind === "trouble"), goes = () => this.s.tasks({ topic: topic.id }).some(t => t.agent === agent && !t.ended && isRun(t));
     if (!told.length && !asked && !trouble && !due.some(k => k.kind === "failed") && now - first < TOGETHER && goes()) return;
     const at = await this.f.agents.stands(agent);
     // What it has in the background wakes it by itself.

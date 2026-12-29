@@ -7,10 +7,13 @@
 //    them still wait for the thread's reply, and the thread is reminded of those once, in a prompt of this mod's. Then all are forgotten, so it never loops.
 //    An interrupted or failed turn and a program that can't run say nothing.
 // 4. The thread's own checklist and the labd jobs it sends off are passed on, so the user sees how far the work is. Nothing there ever holds up a call.
+// 5. The agent of a planning thread has the tool `plan` as well, and is refused the tools that change files outside a temporary folder: it plans, and builds nothing.
+// 6. While the user talks to the thread directly in Fetch, their words come in as their own and what it writes goes out as it is written: see line.ts.
 
 import type { EngineInterface, Register, TurnCompleteInput } from "claude-code";
 import { after, asSteps, isAboutTasks, type Checklist } from "./checklist";
-import { TOOLS } from "./tools";
+import { finish, hold, reads, sameStill, typed, wrote } from "./line";
+import { PLANNERS, TOOLS } from "./tools";
 
 const PLUGIN = "fetch";
 /** How the tools of Whistle's own mod are called. */
@@ -66,6 +69,21 @@ async function check($: EngineInterface) {
   if (left.length) void $.prompt.submit({ text: reminder(left) }).catch(() => undefined);
 }
 
+/** For the agent of a planning thread: the folders it may write in. It plans and builds nothing, so everywhere else is refused. */
+let free: string[] | null = null;
+async function role($: EngineInterface) {
+  const ran = await run($, ["role"]);
+  if (ran.ok && ran.out) try { const f = (JSON.parse(ran.out) as { free?: unknown }).free; if (Array.isArray(f) && f.length && f.every(x => typeof x === "string")) free = f; } catch {}
+}
+const EDITS: Record<string, string> = { Edit: "file_path", Write: "file_path", MultiEdit: "file_path", NotebookEdit: "notebook_path" }, PUTS_UP = ["AskUserQuestion", "EnterPlanMode"];
+/** Why a planner may not make this call, "" when it may. */
+export function refused(tool: string, input: Record<string, unknown>, free: string[]): string {
+  if (PUTS_UP.includes(tool)) return "The user doesn't see this tab. Ask or say it in the text of your reply: they read that in the planning thread.";
+  const path = tool in EDITS ? input[EDITS[tool]!] : undefined;
+  if (typeof path !== "string" || (free.some(f => path.startsWith(f + "/")) && !path.split("/").includes(".."))) return "";
+  return `A planner builds nothing, so it changes no files outside a temporary folder (${free[0]}). Put this work into a piece of the plan. Don't write the file through the shell either.`;
+}
+
 /** The checklist, null until it is needed: then what the session did before counts too, also when this mod was only now loaded. */
 let list: Checklist | null = null, reading: Promise<Checklist> | null = null;
 /** One at a time, and only the newest: each says all there is to say. A list that was all done is told of all the same, or the next would seem to go on from it. */
@@ -80,8 +98,11 @@ function pass($: EngineInterface, now: string) {
 
 export const register: Register = on => {
   on("session.start", async ($, e, next) => {
-    await Promise.all(TOOLS.map(tool => $.tool.register(tool)));
+    await Promise.all([role($), ...TOOLS.filter(t => !PLANNERS.includes(t.name)).map(tool => $.tool.register(tool))]);
+    if (free) await Promise.all(TOOLS.filter(t => PLANNERS.includes(t.name)).map(tool => $.tool.register(tool)));
     void run($, ["here"]);
+    // Nobody talks to a run without a terminal.
+    if (e.isInteractive) void hold($).catch(() => undefined);
     return next(e);
   });
 
@@ -99,6 +120,13 @@ export const register: Register = on => {
       const { tool: _, tool_use_id: __, agentId: ___, ...input } = e as unknown as Record<string, unknown>, ran = await run($, ["tool", name], JSON.stringify(input));
       return ran.ok ? { result: ran.out } : { deny: ran.error };
     }).catch(() => ({ deny: "Fetch's mod failed on this call. Try again; if it fails again, ask in your reply." }));
+
+  // Its subagents build nothing either.
+  for (const tool of [...Object.keys(EDITS), ...PUTS_UP])
+    on("tool.call", { tool }, async ($, e, next) => {
+      const why = free ? refused(tool, e as unknown as Record<string, unknown>, free) : "";
+      return why ? { deny: why } : next(e);
+    }).catch(($, e, next) => next(e));
 
   on("tool.call", async ($, e, next) => {
     const { tool, ...input } = e as unknown as { tool: string } & Record<string, unknown>, done = await next(e);
@@ -121,18 +149,38 @@ export const register: Register = on => {
   }).catch(($, e, next) => next(e));
 
   on("prompt.submit", async ($, e, next) => {
+    sameStill();
     if (e.origin.kind === "plugin" && e.origin.name === PLUGIN) return next(e);
     // With both mods on, a message that comes into the pane is remembered by both. One reminder is enough, in the tools every session has.
     if (e.origin.kind === "plugin" && e.origin.name === "whistle" && /^Cards? .* still ha(s|ve) no reply from you\./.test(e.text)) return { drop: "Fetch's mod reminds of this already." };
+    if (reads() && !e.command && (e.origin.kind === "composer" || e.origin.kind === "bridge")) typed(e.text);
     const cards = cardsIn(e.text);
     for (const c of cards) if (c.wants) waiting.set(c.id, "");
     if (cards.length) void run($, ["arrived", ...cards.map(c => c.id)]);
     return next(e);
   }).catch(($, e, next) => next(e)); // Never holds a prompt back.
 
+  // Passes every piece on as it came, and what was written also to Fetch while the user reads along. A subagent's words are not for them.
+  on("turn.step", async function* ($, e, next) {
+    const step = next(e);
+    if (e.agentId !== undefined) return yield* step;
+    // One text at a time: it is done when the next block begins, or the step ends.
+    let at = -1, text = "";
+    const tell = (done: boolean) => { if (reads() && text.trim()) wrote(`${e.turnId}.${e.index}.${at}`, text, done); if (done) text = ""; };
+    try {
+      for await (const c of step) {
+        if ("index" in c && c.index !== at) { tell(true); at = c.index; }
+        if (c.kind === "text") { text += c.text; tell(false); }
+        yield c;
+      }
+      return await step.result;
+    } finally { tell(true); }
+  });
+
   on("turn.complete", async ($, e, next) => {
     const ended = await next(e);
     if (e.agentId !== undefined) return ended;
+    finish();
     if (!here) { here = true; void run($, ["here"]); }
     for (const id of waiting.keys()) waiting.set(id, e.reason);
     // This event and the idle one come together, in either order: whichever is last does the check.
@@ -143,6 +191,8 @@ export const register: Register = on => {
   on("session.state", async ($, e, next) => {
     const state = await next(e);
     resting = e.status === "idle";
+    // A turn that the user stopped has no end of its own.
+    if (resting) finish();
     await check($);
     return state;
   });

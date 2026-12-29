@@ -1,6 +1,7 @@
 // Calls the user when something comes: a notification of the browser's, a sound, or both. What for is in `alerts.js`. Several tabs may be open. They agree
 // through the browser's locks, which end with the tab that holds them: each says so which chat is looked at in it, and whether it can sound.
 import { arrived, choicesFrom, over, placeOf, pressing, seenIn, standing, wanted, wording } from "./alerts.js";
+import { isPhone, phone } from "./phone.js";
 
 const CHOICES = "alerts", TOLD = "alerted", LOOK = "fetch looks at ", SOUND = "fetch can sound";
 /** What comes this close together is one call. */
@@ -12,15 +13,17 @@ const LEFT = 4000;
 const NOTES = { needs: [[659.3, 0], [987.8, .13]], done: [[392, 0]] };
 const LONG = .9;
 
-/** `view()` is the page's state, `chat()` the chat on the screen, `visit(place)` goes there, `tell(on)` lets Fetch know whether this page calls for questions. */
-export function alarm({ view, chat, titleOf, visit, tell }) {
+/** `view()` is the page's state, `chat()` the chat on the screen, `visit(place)` goes there, `ask(path, body)` asks Fetch, `tell(on)` lets Fetch know whether this page calls for questions. */
+export function alarm({ view, chat, titleOf, visit, ask, tell }) {
+  // A phone shows none for a page itself. There Fetch sends them, and this page only says what for.
+  const far = isPhone(navigator) ? phone({ ask, key: () => view()?.push?.key }) : null;
   let choices = choicesFrom(localStorage.getItem(CHOICES)), broken = false, sent = false, due = [], timer = 0;
   const watchers = new Set(), shown = new Map(), between = new BroadcastChannel("fetch looks");
 
   // ---- the two ways ----
 
-  /** "granted", "denied" or "default" as the browser says, "none" when it can't do it. */
-  const leave = () => (broken || typeof Notification === "undefined" ? "none" : Notification.permission);
+  /** "granted", "denied" or "default" as the browser says, "none" when it can't do it, and on a phone what is missing there. */
+  const leave = () => (far?.missing ? far.missing : broken || typeof Notification === "undefined" ? "none" : Notification.permission);
   let audio = null, awake = false, resting = 0;
   /** Browsers let a page sound only once it was clicked or typed in. Asked for at every such moment until it worked. */
   function wake() {
@@ -89,20 +92,24 @@ export function alarm({ view, chat, titleOf, visit, tell }) {
   }
   between.addEventListener("message", e => sweep([e.data]));
   /** Takes away the notifications that have done their work. */
-  function sweep(looks) { if (view()) for (const [n, list] of shown) if (over(list, view(), looks)) { shown.delete(n); n.close(); } }
+  function sweep(looks) {
+    if (!view()) return;
+    if (far && choices.notify) far.sweep(list => over(list, view(), looks)).catch(() => {});
+    for (const [n, list] of shown) if (over(list, view(), looks)) { shown.delete(n); n.close(); }
+  }
 
   const told = () => { try { return JSON.parse(localStorage.getItem(TOLD)) ?? []; } catch { return []; } };
   /** One tab at a time, so that each thing is told by one of them, once. */
   const call = (left = null) => navigator.locks.request("fetch calls", async () => {
-    const had = new Set(told()), list = standing(left ?? due.splice(0), view()).filter(x => wanted(x, choices) && !had.has(x.id));
-    const notes = choices.notify && leave() === "granted", sounds = choices.sound && awake;
+    const had = new Set(told()), list = standing(left ?? due.splice(0), view()).filter(x => wanted(x, choices) && !had.has(x.told ?? x.id));
+    const notes = !far && choices.notify && leave() === "granted", sounds = choices.sound && awake;
     if (!list.length || (!notes && !sounds)) return;
     look();
     const held = (await navigator.locks.query()).held.map(l => l.name), looks = [...held.filter(n => n.startsWith(LOOK)).map(n => n.slice(LOOK.length)), ...(looked === null ? [] : [looked])];
     const loud = list.filter(x => !looks.some(chat => seenIn(x, chat)));
     // Another tab can sound and this one can't: that one does both.
     if (!left && loud.length && choices.sound && !sounds && held.includes(SOUND)) return void setTimeout(() => call(list).catch(() => {}), LEFT);
-    localStorage.setItem(TOLD, JSON.stringify([...had, ...list.map(x => x.id)].slice(-500)));
+    localStorage.setItem(TOLD, JSON.stringify([...had, ...list.flatMap(x => (x.told ? [x.id, x.told] : [x.id]))].slice(-500)));
     if (!loud.length) return;
     if (notes) notify(loud, sounds);
     if (sounds) await play(loud.some(pressing) ? "needs" : "done").catch(() => {});
@@ -112,13 +119,14 @@ export function alarm({ view, chat, titleOf, visit, tell }) {
 
   function changed() {
     if (choices.sound && awake) soundless ??= hold(SOUND); else { soundless?.(); soundless = null; }
-    const on = choices.questions && ((choices.notify && leave() === "granted") || (choices.sound && awake));
+    const on = !far && choices.questions && ((choices.notify && leave() === "granted") || (choices.sound && awake));
     if (on !== sent) tell(sent = on);
     for (const f of watchers) f();
   }
   function set(some) {
     choices = { ...choices, ...some };
     localStorage.setItem(CHOICES, JSON.stringify(choices));
+    if (far && choices.notify && !("notify" in some)) far.on(choices).catch(() => {});
     wake();
     changed();
   }
@@ -152,10 +160,28 @@ export function alarm({ view, chat, titleOf, visit, tell }) {
       timer ||= setTimeout(() => { timer = 0; call().catch(() => {}); }, GATHER);
     },
     /** A new connection, for which Fetch takes it that this page doesn't call. */
-    connected() { sent = false; changed(); },
+    connected() {
+      sent = false;
+      changed();
+      // The browser may have been given another address meanwhile, or Fetch have lost the old one.
+      if (far && choices.notify && leave() === "granted") far.on(choices).catch(() => {});
+    },
+    /** Whether they come while the page is closed, too: by way of a phone's maker. */
+    far: !!far,
     /** Says whether it went on. */
-    async notifications(on) { const may = !on || (await mayNotify()); if (may) set({ notify: on }); return may; },
-    async tryNotification() { return (await mayNotify()) && !!popUp("This is how Fetch calls you", { body: "A click on it brings you to the place it is about." }); },
+    async notifications(on) {
+      if (far) {
+        if (on && (far.missing || !(await far.leave()))) return changed(), false;
+        await (on ? far.on(choices) : far.off());
+        set({ notify: on });
+        return true;
+      }
+      const may = !on || (await mayNotify()); if (may) set({ notify: on }); return may;
+    },
+    async tryNotification() {
+      if (far) { if (choices.notify) await far.trial(choices); return choices.notify; }
+      return (await mayNotify()) && !!popUp("This is how Fetch calls you", { body: "A click on it brings you to the place it is about." });
+    },
     /** Both sounds, one after the other. This is a click, so it may sound also when the switch is off. */
     async trySounds() {
       if (typeof AudioContext === "undefined") return false;

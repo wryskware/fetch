@@ -1,18 +1,19 @@
 //! The agents that run in Corgi, for the rest of Fetch: see `types.ts` for what each call promises.
 import { dirname, resolve } from "node:path";
-import { asksTrust } from "../places";
 import type { Config } from "../settings";
-import type { Store } from "../store/store";
-import type { Done, Id } from "../store/types";
+import { lineOf, runs, type Store } from "../store/store";
+import type { Done, Id, Launched } from "../store/types";
 import { phrase } from "../words";
 import { Claims } from "./claim";
 import { allSeats, corgiFollower, corgiRunner, idleShells, listing, onScreen, seats, troubleOf, type Clock, type Corgi, type Env, type Follow, type Listing, type Seat } from "./corgi";
 import { Post } from "./deliver";
 import { Desktop, hyprctl, type Hyprctl } from "./desktop";
-import { modelArgs, Opener } from "./open";
+import { lineIn, Lines, type Wrote } from "./line";
+import { modelArgs, Opener, type Launch } from "./open";
+import { shows, trustPrompt } from "./prompt";
 import { Sight } from "./sight";
 import { Transcripts } from "./transcript";
-import type { Agents, Live, Start, Tabs } from "./types";
+import type { Agents, Arrival, Live, Start, Tabs } from "./types";
 
 export interface CorgiAgentsOptions {
   store: Store;
@@ -29,11 +30,13 @@ export interface CorgiAgentsOptions {
   parentOf?: (pid: number) => number;
   clock?: Clock;
   env?: Env;
+  log?(line: string): void;
 }
 
 /** How long words that were sent may take to show as a turn. */
 const WORDS_TAKE = 5000;
 const no = (why: string) => ({ ok: false, why }) as const;
+const launchOf = (l: Launched): Partial<Launch> & { folder: string } => { try { return { folder: "", ...JSON.parse(l.what) }; } catch { return { folder: "" }; } };
 
 export class CorgiAgents implements Agents {
   private readonly store: Store;
@@ -46,6 +49,9 @@ export class CorgiAgents implements Agents {
   private readonly desktop: Desktop;
   private readonly transcripts: Transcripts;
   private readonly skip: (pane: number, folder: string) => boolean;
+  private readonly lines: Lines;
+  private readonly listeners = new Set<(agent: Id, w: Wrote) => void>();
+  private readonly watchers = new Set<() => void>();
 
   /** Begins to look at once, until `close`. */
   constructor(private readonly o: CorgiAgentsOptions) {
@@ -59,13 +65,20 @@ export class CorgiAgents implements Agents {
     this.transcripts = new Transcripts(env);
     this.desktop = new Desktop(o.hyprctl ?? hyprctl, env, o.parentOf);
     this.opener = new Opener({ corgi, clock, env, state, fetchBin: o.fetchBin ?? resolve(import.meta.dir, "../../fetch"), transcripts: this.transcripts });
-    this.post = new Post({ store, corgi, clock, opener: this.opener, claims: this.claims, phrase, skip: this.skip });
+    this.lines = new Lines({ store, path: lineIn(state), wrote: (agent, w) => { for (const f of this.listeners) f(agent, w); }, log: o.log,
+      // Words may have waited for just this session.
+      changed: () => { if (store.waiting().length) void this.post.deliver().catch(() => {}); for (const f of this.watchers) f(); } });
+    this.post = new Post({ store, corgi, clock, opener: this.opener, claims: this.claims, phrase, skip: this.skip, lines: this.lines });
     this.sight = new Sight({ store, corgi, follow: o.follow ?? corgiFollower(env), clock, skip: this.skip });
   }
 
   now(): readonly Live[] { return this.sight.now; }
   trouble(): string { return this.sight.trouble; }
-  watch(changed: () => void) { return this.sight.watch(changed); }
+  watch(changed: () => void) {
+    const off = this.sight.watch(changed), own = () => changed();
+    this.watchers.add(own);
+    return () => { off(); this.watchers.delete(own); };
+  }
   workspaces() { return (this.sight.list?.workspaces ?? []).filter(w => !w.archived).map(w => ({ id: w.id, name: w.name, folder: w.cwd })); }
   deliver() { return this.post.deliver(); }
 
@@ -81,9 +94,75 @@ export class CorgiAgents implements Agents {
     if (s.part && provider === "claude") args.push("--name", s.part.subject);
     // Words sent to the topic before its first agent shows up wait for it.
     if (!s.part) this.claims.open(what, true);
-    const r = await this.opener.start({ db: resolve(this.store.db.path), topic: s.topic, part: s.part, provider, args, prompt }, folder, s.workspace);
+    const r = await this.opener.start({ db: resolve(this.store.db.path), topic: s.topic, part: s.part, provider, args, prompt, folder, ...(s.line && { line: s.line }) }, s.workspace);
     if (!r.ok) { if (!s.part) this.claims.opened(what); return no(r.why); }
-    return { ok: true, note: provider === "claude" && asksTrust(folder, this.env) ? "Claude Code first asks in its tab whether you trust this folder, and it starts once you say yes" : "" };
+    return { ok: true, note: "" };
+  }
+  starting(topic: Id) { return this.claims.arriving(topic) === "coming"; }
+
+  async arrivals(): Promise<Done<{ all: Arrival[] }>> {
+    const rows = this.store.launches(), all: Arrival[] = [];
+    if (!rows.length) return { ok: true, all };
+    const read = await listing(this.corgi);
+    if (!read.ok) return no(read.why);
+    for (const l of rows) {
+      const { folder } = launchOf(l), it = { ...l, line: lineOf(l), asks: "", shows: "" };
+      // Its number may be another pane's by now. Then it isn't this program that runs there.
+      if (!runs(l.pid) || !read.list.panes.some(p => p.id === l.pane && !p.exited)) { all.push({ ...it, state: "gone" }); continue; }
+      // It is there. Corgi's feed doesn't always show that it began, so the store may not have heard of it.
+      if (read.list.panes.find(p => p.id === l.pane)!.agent?.session) { this.sight.refresh(); continue; }
+      const screen = await this.screen(l.pane), asks = screen === null ? null : trustPrompt(screen, folder);
+      all.push({ ...it, state: asks ? "asks" : "coming", asks: asks?.path ?? "", shows: shows(screen ?? "") });
+    }
+    return { ok: true, all };
+  }
+  private async screen(pane: number): Promise<string | null> {
+    const r = await this.corgi(["pane", "read", String(pane), "--json"]);
+    if (troubleOf(r)) return null;
+    try { const { text } = JSON.parse(r.out).result; return typeof text === "string" ? text : null; } catch { return null; }
+  }
+  private waits(pane: number) { return this.store.launches().find(l => l.pane === pane && runs(l.pid)); }
+
+  async trust(pane: number, path: string, yes: boolean): Promise<Done> {
+    const l = this.waits(pane), at = String(pane), clock = this.o.clock?.after ?? ((ms: number, f: () => void) => void setTimeout(f, ms)), beat = () => new Promise<void>(f => clock(150, f));
+    if (!l) return no("its tab is no longer there");
+    const { folder } = launchOf(l), look = async () => { const s = await this.screen(pane), p = s === null ? null : trustPrompt(s, folder); return p?.path === path ? p : null; };
+    if (!yes) return this.closeTab(l);
+    // Which answer is marked at first has changed between versions, so Enter comes only once the yes is seen to be marked.
+    for (let tries = 0; tries < 8; tries++) {
+      const p = this.waits(pane)?.pid === l.pid ? await look() : null;
+      if (!p) return no("its tab no longer asks that");
+      const bad = troubleOf(await this.corgi(["pane", "keys", at, p.at === p.yes ? "enter" : p.at < p.yes ? "down" : "up"]));
+      if (bad) return no(bad.why);
+      await beat();
+      if (p.at !== p.yes) continue;
+      for (let n = 0; n < 20; n++) { if (!(await look())) return { ok: true }; await beat(); }
+      return no("its tab didn't take the yes");
+    }
+    return no("its tab didn't take the yes");
+  }
+  /** Closes the tab an agent was to come up in, while it is still that program that runs there. */
+  private async closeTab(l: Launched): Promise<Done> {
+    if (this.waits(l.pane)?.pid === l.pid) {
+      const read = await listing(this.corgi);
+      if (!read.ok) return no(read.why);
+      if (read.list.panes.find(p => p.id === l.pane)?.agent?.session) { this.sight.refresh(); return no("its agent has just come up"); }
+      const bad = troubleOf(await this.corgi(["pane", "close", String(l.pane)]));
+      if (bad) return no(bad.why);
+    }
+    this.store.unlaunch(l.pane);
+    if (!l.subject) this.claims.opened(`topic ${l.topic}`);
+    return { ok: true };
+  }
+  async startAgain(pane: number): Promise<Done> {
+    const l = this.store.launches().find(l => l.pane === pane), what = l && launchOf(l);
+    if (!l || !what?.prompt) return no("what it was to do is no longer known");
+    const shut = await this.closeTab(l);
+    if (!shut.ok) return shut;
+    if (!l.subject) this.claims.open(`topic ${l.topic}`, true);
+    const r = await this.opener.start(what as Launch);
+    if (!r.ok && !l.subject) this.claims.opened(`topic ${l.topic}`);
+    return r.ok ? { ok: true } : no(r.why);
   }
   copies(agent: Id) { const a = this.store.agent(agent); return !!a && this.opener.copies(a); }
   async changed(agent: Id): Promise<string[]> {
@@ -187,12 +266,12 @@ export class CorgiAgents implements Agents {
     return { ...out, gone: closed.size };
   }
 
-  async go(agent: Id): Promise<Done> {
+  async go(agent: Id, far = false): Promise<Done> {
     const f = await this.find(agent);
     if (!f.ok) return f;
     if (!f.seat) return no("its session has ended, so it has no tab to show. Words to it pick it up again");
-    const viewers = [...f.list.viewers].sort((a, b) => b.active - a.active), windows = await this.desktop.windows();
-    if (!viewers.length) return no("Corgi is not open in any window");
+    const viewers = f.list.viewers.filter(v => !far || !v.pid).sort((a, b) => b.active - a.active), windows = far ? null : await this.desktop.windows();
+    if (!viewers.length) return no(far ? "no Corgi on another computer is connected to this one" : "Corgi is not open in any window");
     // One without a window here is on another machine, or in a terminal that was closed around it.
     const shown = windows ? viewers.map(v => ({ id: v.id, window: this.desktop.windowOf(v.pid, windows) })).find(v => v.window) : { id: viewers[0]!.id, window: null };
     if (!shown) return no("Corgi has no window on this desktop");
@@ -206,5 +285,15 @@ export class CorgiAgents implements Agents {
     return path ? this.transcripts.said(provider, path) : null;
   }
 
-  close() { this.post.close(); this.sight.close(); }
+  async tokens(agent: Id): Promise<number> {
+    const a = this.store.agent(agent), path = a && this.transcripts.path(a.provider, a.session, a.transcript);
+    return path ? this.transcripts.tokens(a.provider, path) : 0;
+  }
+
+  listen() { this.lines.listen(); }
+  talk(on: ReadonlySet<Id>) { this.lines.talk(on); }
+  lined(agent: Id) { return this.lines.has(agent); }
+  hears(wrote: (agent: Id, w: Wrote) => void) { this.listeners.add(wrote); return () => { this.listeners.delete(wrote); }; }
+
+  close() { this.lines.close(); this.post.close(); this.sight.close(); }
 }

@@ -8,7 +8,7 @@ import { corgiBin, listing, seats, troubleOf, type Clock, type Corgi, type Env, 
 import type { Transcripts } from "./transcript";
 
 /** What waits in a file for the new tab. `db` is the store it reports to: the tab gets its environment from Corgi, not from Fetch. */
-export interface Launch { db: string; topic: Id; part?: Part; provider: string; args: string[]; prompt: string }
+export interface Launch { db: string; topic: Id; part?: Part; provider: string; args: string[]; prompt: string; /** Where it starts, and the line in the chat that tells of it. */ folder: string; line?: Id }
 export interface Runner { agent: string; model: string; effort: string }
 export type Opened = { ok: true } | ({ ok: false } & Trouble);
 
@@ -53,7 +53,8 @@ export class Opener {
   }
 
   /** Starts a new agent in its own tab, and waits until the tab took it up. */
-  async start(l: Launch, folder: string, workspace?: number): Promise<Opened> {
+  async start(l: Launch, workspace?: number): Promise<Opened> {
+    const { folder } = l;
     if (!isFolder(folder)) return lasting(`the folder ${folder} is not there`);
     if (Buffer.byteLength(l.prompt) > LONGEST) return lasting("its first message is too long to hand over; put the long part in a file and name the file");
     const read = await listing(this.o.corgi);

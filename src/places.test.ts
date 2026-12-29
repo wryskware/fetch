@@ -3,7 +3,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { asksTrust, foldersUnder, fullPath, namedIn, names, shortPath, workspaceFor, type Workspace } from "./places";
+import { foldersUnder, fullPath, namedIn, names, shortPath, workspaceFor, type Workspace } from "./places";
 import { cleanUp, rig, tempHome } from "./testing/fetch";
 
 let home: string;
@@ -71,29 +71,6 @@ const suits: [string, string, Workspace[], number][] = [
 ];
 for (const [what, path, open, id] of suits)
   test(`the workspace for a folder is ${what}`, () => { expect(workspaceFor(path, open, "/h/u")).toBe(id); });
-
-// ---- Claude Code's own question ----
-
-const yes = { hasTrustDialogAccepted: true }, no = { hasTrustDialogAccepted: false };
-/** By case: what the file holds by folder (or as it stands), and whether Claude Code will ask. */
-const trust: [string, Record<string, object> | string | null, boolean][] = [
-  ["no folder was accepted", {}, true],
-  ["the folder was seen and not accepted", { "play/new": no, play: no }, true],
-  ["only one beside it and one inside it were accepted", { "play/ne": yes, "play/new/in": yes }, true],
-  ["the folder was accepted", { "play/new": yes }, false],
-  ["one further up was accepted", { "play/new": no, "": yes }, false],
-  ["there is no file", null, false],
-  ["the file is broken", "{ not json", false],
-];
-for (const own of [false, true]) for (const [what, holds, asks] of trust)
-  test(`Claude Code ${asks ? "asks" : "is not said to ask"} about a folder when ${what} (${own ? "CLAUDE_CONFIG_DIR" : "the home folder"})`, () => {
-    const dir = own ? at("claude") : home, text = (h: typeof holds) => (typeof h === "string" ? h : JSON.stringify({ projects: Object.fromEntries(Object.entries(h ?? {}).map(([k, v]) => [at(k), v])) }));
-    mkdirSync(dir, { recursive: true });
-    if (holds) writeFileSync(join(dir, ".claude.json"), text(holds));
-    // With a folder of its own the one in the home folder is not Claude Code's, whatever it holds.
-    if (own) writeFileSync(at(".claude.json"), text(asks ? { "play/new": yes } : {}));
-    expect(asksTrust(at("play", "new"), { HOME: home, ...(own && { CLAUDE_CONFIG_DIR: dir }) })).toBe(asks);
-  });
 
 // ---- what the assistant is shown ----
 

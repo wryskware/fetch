@@ -22,9 +22,9 @@ interface Timer { at: number; tab: Tab; f: () => void }
 export type Note = { title: string; body: string; silent: boolean; tab: Tab; open: boolean; click(): void };
 
 /** `leave` is what the browser says of notifications; "none" is a browser without them, "by name only" one that has them and throws. */
-export function browser(o: { leave?: "granted" | "denied" | "default" | "none" | "by name only"; audio?: boolean; kept?: Record<string, string>; /** What the user answers when the browser asks. */ answer?: "granted" | "denied" } = {}) {
+export function browser(o: { leave?: "granted" | "denied" | "default" | "none" | "by name only"; audio?: boolean; kept?: Record<string, string>; /** What the user answers when the browser asks. */ answer?: "granted" | "denied"; /** What this browser has besides, such as a phone's, and how Fetch answers it. */ more?: { navigator?: object; window?: object; globals?: Record<string, unknown>; ask?(path: string, body: any): Promise<unknown> } } = {}) {
   const w = {
-    now: 0, tabs: [] as Tab[], notes: [] as Note[], timers: new Set<Timer>(), held: [] as Lock[], queue: [] as Lock[], kept: new Map(Object.entries(o.kept ?? {})), leave: o.leave ?? "granted", answer: o.answer, audio: o.audio ?? true,
+    now: 0, tabs: [] as Tab[], notes: [] as Note[], timers: new Set<Timer>(), held: [] as Lock[], queue: [] as Lock[], kept: new Map(Object.entries(o.kept ?? {})), leave: o.leave ?? "granted", answer: o.answer, audio: o.audio ?? true, more: o.more ?? {},
     /** Every moment at which a tab began to sound. */
     sounds: [] as { tab: Tab; at: number }[],
     open: async (first?: unknown, how: { lag?: number; chat?: string } = {}) => { const t = new Tab(w, how); await w.flush(); if (first) { t.hears(first); await w.flush(); } return t; },
@@ -112,20 +112,21 @@ export class Tab {
     const request = (name: string, a: any, b?: any) => new Promise((done, fail) => { w.queue.push({ name, shared: b !== undefined && a.mode === "shared", tab, run: b ?? a, done, fail }); w.grant(); });
     const info = (l: Lock) => ({ name: l.name, mode: l.shared ? "shared" : "exclusive" });
     const globals: Record<string, unknown> = {
-      addEventListener: this.window.addEventListener, window: { focus: () => this.focus() },
+      addEventListener: this.window.addEventListener, window: { focus: () => this.focus(), ...w.more.window },
       document: { addEventListener: this.document.addEventListener, get visibilityState() { return tab.visible ? "visible" : "hidden"; }, hasFocus: () => tab.focused },
-      navigator: { locks: { request, query: async () => ({ held: w.held.map(info), pending: w.queue.map(info) }) } },
+      navigator: { locks: { request, query: async () => ({ held: w.held.map(info), pending: w.queue.map(info) }) }, ...w.more.navigator },
       localStorage: {
         getItem: (k: string) => w.kept.get(k) ?? null,
         setItem: (k: string, v: string) => { w.kept.set(k, v); for (const t of w.tabs) if (t !== tab) queueMicrotask(() => { if (t.alive) t.window.fire("storage", { key: k, newValue: v }); }); },
+        removeItem: (k: string) => { w.kept.delete(k); for (const t of w.tabs) if (t !== tab) queueMicrotask(() => { if (t.alive) t.window.fire("storage", { key: k, newValue: null }); }); },
       },
       setTimeout: (f: () => void, ms = 0) => { const t: Timer = { at: w.now + ms + (how.lag ?? 0), tab, f }; w.timers.add(t); return t; }, clearTimeout: (t: Timer) => { w.timers.delete(t); },
       BroadcastChannel: Channel, Notification: w.leave === "none" ? undefined : Notification,
-      ...(w.audio ? { AudioContext, OscillatorNode, GainNode: AudioNode, BiquadFilterNode: AudioNode } : { AudioContext: undefined }),
+      ...(w.audio ? { AudioContext, OscillatorNode, GainNode: AudioNode, BiquadFilterNode: AudioNode } : { AudioContext: undefined }), ...w.more.globals,
     };
     const module = { exports: {} as { alarm(o: object): Alarm } };
     new Function("module", "exports", ...Object.keys(globals), script)(module, module.exports, ...Object.values(globals));
-    this.alarm = module.exports.alarm({ view: () => this.view, chat: () => this.chat, titleOf: (id: string) => `the ${id}`, visit: (p: Place) => { this.visits.push(p); }, tell: (on: boolean) => { this.claims.push(on); } });
+    this.alarm = module.exports.alarm({ view: () => this.view, chat: () => this.chat, titleOf: (id: string) => `the ${id}`, visit: (p: Place) => { this.visits.push(p); }, tell: (on: boolean) => { this.claims.push(on); }, ask: w.more.ask });
     this.alarm.connected();
   }
   /** Whether Fetch takes it that this page calls for questions. */

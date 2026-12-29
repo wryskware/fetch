@@ -101,15 +101,20 @@ has to write into the same storage.
 
 ## A new version of the site
 
-The private history never leaves this computer, and a hook sees to that. What is public is the branch `public`: one commit with all of `main`'s files for each time it goes out.
+The private history never leaves this computer, and a hook sees to that. What is public is the branch `public`: one commit with `main`'s files for each time it goes out, but for what is held back below.
 
 ```sh
-git update-ref refs/heads/public "$(git commit-tree 'main^{tree}' -p public -m 'What is new')"
+export GIT_INDEX_FILE=$(mktemp -u)          # an index of its own, so that the folder stays as it is
+git read-tree main
+git rm -q --cached docs/7_Research/2026-12-26_how-planning-goes-today.md   # read from the owner's own chats
+tree=$(git write-tree); rm "$GIT_INDEX_FILE"; unset GIT_INDEX_FILE
+git diff public "$tree"                      # read all of it: no name, address, key, or word from a real chat
+git update-ref refs/heads/public "$(git commit-tree "$tree" -p public -m 'What is new')"
 git push origin public:main
 gh workflow run site.yml -R wryskware/fetch
 ```
 
-It is public then, so the owner says yes first.
+It is public then, so the owner says yes first. The push puts out the code and the readme, the last command the site.
 
 ## In which order
 

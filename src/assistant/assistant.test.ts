@@ -65,6 +65,60 @@ test("the session of a topic's chat is told of its own topic and questions, not 
   for (const other of ["Site rebuild", "Which font?"]) expect(prompt).not.toContain(other);
 });
 
+test("the assistant is told until when a question is snoozed, nothing of the kind for others, and that it is over once it is back", async () => {
+  const r = rig(), lake = r.topic("Lake survey"), id = r.ask(lake.agent, { text: "Drain the lake?" }), until = new Date(2030, 0, 3, 7, 41).getTime();
+  r.ask(lake.agent, { text: "Which boat?" });
+  /** The lines of the newest message that are about this question. */
+  const told = (words: string) => r.model.prompts.at(-1)!.split("\n").filter(l => /^D\d+: /.test(l) && l.includes(words));
+  r.f.snooze(id, until);
+  await r.f.hear("how is it?", null);
+  expect(told("Drain the lake?")).toHaveLength(1);
+  expect(told("Drain the lake?")[0]).toMatch(/snoozed_until.*2030-01-03 07:41/);
+  expect(told("Which boat?")).toHaveLength(1);
+  expect(told("Which boat?")[0]).not.toContain("snoozed_until");
+  r.f.unsnooze(id);
+  await r.f.hear("and now?", null);
+  expect(told("Drain the lake?")).toHaveLength(1);
+  expect(told("Drain the lake?")[0]).not.toContain("snoozed_until");
+  expect(told("Which boat?")).toEqual([]); // nothing changed there
+});
+
+test("of a chore that follows a question the assistant is told what was asked and answered before, and none of its options or its recommendation", async () => {
+  const r = rig(), lake = r.topic("Lake survey");
+  for (const kind of ["direction", "chore"] as const) {
+    const first = r.ask(lake.agent, { kind, text: `Which sluice, by ${kind}?`, pick: { label: "B", why: "it is nearer" } });
+    r.store.answer(first, { words: "why not both?" });
+    r.ask(lake.agent, { kind: "chore", text: `Open both, after ${kind}.`, options: undefined, follows: first });
+  }
+  for (const chat of ["", lake.id]) {
+    await r.f.hear("how is it?", null, chat);
+    const told = r.model.prompts.at(-1)!.split("\n").filter(l => /^D\d+: /.test(l)).map(l => JSON.parse(l.slice(l.indexOf(": ") + 2)));
+    expect(told).toHaveLength(2);
+    for (const [i, kind] of ["direction", "chore"].entries()) {
+      expect(told[i]).toMatchObject({ kind: "chore", question: `Open both, after ${kind}.`, options: [], follows: { question: `Which sluice, by ${kind}?`, owner: "why not both?" } });
+      for (const old of ["agent_pick", "the left one", "the right one", "it is nearer"]) expect(JSON.stringify(told[i])).not.toContain(old);
+    }
+  }
+});
+
+test("the assistant is told when a task last moved once that is more than a day ago, and nothing of the kind of one that moved lately", async () => {
+  const r = rig(), lake = r.topic("Lake survey"), moved = new Date(2030, 0, 3, 7, 41).getTime();
+  const make = (title: string) => { const t = r.store.setTask({ source: "agent" }, { topic: lake.id, agent: lake.agent, title }); if (!t.ok) throw Error(t.why); return t.id; };
+  /** The line of the newest message that is about this task. */
+  const told = (words: string) => r.model.prompts.at(-1)!.split("\n").filter(l => /^T\d+: /.test(l) && l.includes(words));
+  r.clock.now = moved;
+  make("Map the shore");
+  const boat = make("Paint the boat");
+  r.clock.now = moved + 23 * HOUR;
+  await r.f.hear("how is it?", null);
+  expect(told("Map the shore")).toEqual([expect.not.stringContaining("2030-01-03")]);
+  r.store.setTask({ id: boat }, { now: "the second coat" });
+  r.clock.now = moved + 25 * HOUR;
+  await r.f.hear("and now?", null);
+  expect(told("Map the shore")).toEqual([expect.stringContaining("2030-01-03 07:41")]);
+  expect(told("Paint the boat")).toEqual([expect.not.stringMatching(/2030-01-0/)]);
+});
+
 test("from a topic's chat another topic's question is not answered, and words to another topic or a stop there wait for a yes", () => {
   const r = rig(), lake = r.topic("Lake survey"), site = r.topic("Site rebuild"), question = r.ask(site.agent), none = { first: "none", ask: "" } as const;
   const c = (chat: string): GateContext => ({ store: r.store, table: question, chat, starts: 0, words: "", folder: "", known: true, staffed: () => true, full: () => false, mine: () => true });

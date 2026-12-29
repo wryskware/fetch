@@ -17,6 +17,13 @@ export function callerIn(env: Env): Caller {
   return is("");
 }
 
+/** A program that is no agent, such as a watcher that runs as a service. It says its name and its topic in the environment, and can only report. It comes before the
+ * session it may have been started from: an agent that starts it is not the one that speaks. */
+export function programIn(env: Env): { name: string; topic: string } | null {
+  const name = (env.FETCH_PROGRAM ?? "").replace(/\s+/g, " ").trim().slice(0, 60);
+  return name ? { name, topic: (env.FETCH_TOPIC ?? "").trim() } : null;
+}
+
 /** The agent as the store has it, entered there if this is the first it is heard of. Null when nothing says which one it is. */
 export async function whoCalls(store: Store, env: Env, cwd: string, tools: Agent["tools"] = "fetch", corgi = corgiRunner(env, 5000)): Promise<Agent | null> {
   const c = callerIn(env), known = c.session && store.agent(`${c.provider}:${c.session}`);

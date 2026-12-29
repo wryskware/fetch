@@ -14,10 +14,10 @@ const hold = (id: string, chat = "") => ({ id, in: chat, topic: "lake", why: `Re
 const report = (id: string, more: object = {}) => ({ id, who: "report", topic: "lake", text: `Did ${id}.`, at: T0 + 10, ...more });
 const urgent = (id: string) => report(id, { urgent: true });
 const brief = (id: string) => ({ id, who: "fetch", brief: true, text: `All of ${id}.`, at: T0 + 10 });
-/** The page's state. Its main chat goes back to `floor`. */
-const state = (s: { queue?: object[]; holds?: object[]; entries?: object[]; floor?: number } = {}) => ({ topics: [{ id: "lake" }, { id: "pier" }], queue: s.queue ?? [], holds: s.holds ?? [], main: { floor: s.floor ?? T0, entries: s.entries ?? [] } });
+/** The page's state. Its main chat goes back to `floor`; `reports` are those on a card. */
+const state = (s: { queue?: object[]; holds?: object[]; entries?: object[]; reports?: object[]; floor?: number } = {}) => ({ topics: [{ id: "lake" }, { id: "pier" }], queue: s.queue ?? [], holds: s.holds ?? [], reports: s.reports ?? [], main: { floor: s.floor ?? T0, entries: s.entries ?? [] } });
 const EMPTY = state();
-const FIRST: Choices = { notify: false, sound: false, questions: true, work: false, briefs: false };
+const FIRST: Choices & { clear: boolean } = { notify: false, sound: false, questions: true, work: false, briefs: false, clear: true };
 const chosen = (c: Partial<Choices>) => ({ alerts: JSON.stringify(c) });
 /** How often it called, by what was shown and by what sounded. */
 const count = (b: Browser) => ({ notes: b.notes.length, sounds: b.sounds.length });
@@ -219,6 +219,129 @@ test("a notification goes once all its questions are settled, or somebody looks 
     await b.flush();
     expect([own, b.standing().length]).toEqual([own, 0]);
   }
+});
+
+/** The question while it is snoozed, and once time brought it back at that moment. */
+const snoozed = (id: string) => ({ ...question(id), later: T0 + 5000 }), returned = (id: string, back: number) => ({ ...question(id), later: 0, back });
+
+test("a snoozed question calls nobody, not even one snoozed right after it came, and the notification of one goes away", async () => {
+  const b = browser({ kept: chosen({ notify: true, sound: true }) }), t = await b.open(EMPTY);
+  t.click();
+  await b.news(state({ queue: [snoozed("red")] }), t);
+  t.hears(state({ queue: [snoozed("red"), question("blue")] }));
+  await b.pass(100);
+  await b.news(state({ queue: [snoozed("red"), snoozed("blue")] }), t);
+  expect(count(b)).toEqual(NONE);
+  await b.news(state({ queue: [snoozed("red"), snoozed("blue"), question("green")] }), t);
+  expect([b.notes.map(n => n.body), b.standing().length]).toEqual([["the lake: Which green?"], 1]);
+  await b.news(state({ queue: ["red", "blue", "green"].map(snoozed) }), t);
+  expect([b.notes.length, b.standing().length]).toEqual([1, 0]);
+});
+
+test("a question that time brought back calls again, each time once for all tabs, though it was told before", async () => {
+  const b = browser({ kept: chosen({ notify: true, sound: true }) }), one = await b.open(EMPTY), two = await b.open(EMPTY);
+  for (const t of [one, two]) t.click();
+  await b.news(state({ queue: [question("blue")] }), one, two);
+  expect(count(b)).toEqual(ONCE);
+  for (const [i, back] of [T0 + 5000, T0 + 9000].entries()) {
+    await b.news(state({ queue: [snoozed("blue")] }), one, two);
+    expect(count(b)).toEqual({ notes: i + 1, sounds: i + 1 });
+    await b.news(state({ queue: [returned("blue", back)] }), one, two);
+    expect(count(b)).toEqual({ notes: i + 2, sounds: i + 2 });
+    expect(b.notes.at(-1)!.body).toContain("Which blue?");
+  }
+});
+
+test("a question the user read as it was written calls nobody, also after it was snoozed and brought back early; once time brought it back it calls", async () => {
+  const b = browser({ kept: chosen({ notify: true, sound: true }) }), t = await b.open(EMPTY), read = { ...question("blue"), read: true };
+  t.click();
+  for (const q of [read, { ...read, later: T0 + 5000 }, { ...read, later: 0 }]) await b.news(state({ queue: [q] }), t);
+  expect(count(b)).toEqual(NONE);
+  // Another one beside it calls as ever.
+  await b.news(state({ queue: [read, question("red")] }), t);
+  expect(b.notes.map(n => n.body)).toEqual(["the lake: Which red?"]);
+  await b.news(state({ queue: [{ ...read, later: T0 + 9000 }, question("red")] }), t);
+  await b.news(state({ queue: [{ ...read, back: T0 + 9000 }, question("red")] }), t);
+  expect(b.notes.map(n => n.body)).toEqual(["the lake: Which red?", "the lake: Which blue?"]);
+});
+
+test("a question the user brought back early doesn't call a second time", async () => {
+  const b = browser({ kept: chosen({ notify: true }) }), t = await b.open(EMPTY);
+  for (const s of [question("blue"), snoozed("blue"), question("blue")]) await b.news(state({ queue: [s] }), t);
+  expect(b.notes).toHaveLength(1);
+});
+
+test("a question that called only when time brought it back doesn't call again when it is snoozed once more and the user brings it back early", async () => {
+  // It was there when the page opened, so nothing had called for it yet.
+  const b = browser({ kept: chosen({ notify: true }) }), t = await b.open(state({ queue: [question("blue")] }));
+  for (const s of [snoozed("blue"), returned("blue", T0 + 5000)]) await b.news(state({ queue: [s] }), t);
+  expect(b.notes).toHaveLength(1);
+  for (const s of [snoozed("blue"), question("blue")]) await b.news(state({ queue: [s] }), t);
+  expect(b.notes).toHaveLength(1);
+});
+
+/** Reports as the page has them: each is a line of the main chat and, until it is read, a card with these times. */
+const filed = (urgent: boolean, cards: Record<string, { later?: number; back?: number } | "read">) => {
+  const all = Object.keys(cards).map(id => report(id, urgent ? { urgent } : {}));
+  return state({ entries: all, reports: all.flatMap(({ who, ...r }) => (cards[r.id] === "read" ? [] : [{ ...r, later: 0, ...(cards[r.id] as object) }])) });
+};
+const AWAY = { later: T0 + 5000 };
+
+test("a snoozed report calls nobody, urgent or not, also when it is snoozed right after it came", async () => {
+  const called: Record<string, number> = {};
+  for (const urgent of [true, false]) for (const [what, at] of [["snoozed before the page hears of it", 0], ["snoozed right after", 100]] as const) {
+    const b = browser({ kept: chosen({ notify: true, sound: true, work: true }) }), t = await b.open(EMPTY);
+    t.click();
+    if (at) { t.hears(filed(urgent, { x: {} })); await b.pass(at); }
+    await b.news(filed(urgent, { x: AWAY }), t);
+    called[`${urgent ? "an urgent one" : "one"} ${what}`] = b.notes.length + b.sounds.length;
+  }
+  expect(Object.entries(called).filter(([, n]) => n)).toEqual([]);
+});
+
+test("a report that time brought back calls again, each time once for all tabs, and not once more when it is read", async () => {
+  const b = browser({ kept: chosen({ notify: true, sound: true, work: true }) }), one = await b.open(EMPTY), two = await b.open(EMPTY);
+  for (const t of [one, two]) t.click();
+  await b.news(filed(false, { x: {} }), one, two);
+  expect(count(b)).toEqual(ONCE);
+  for (const [i, back] of [T0 + 5000, T0 + 9000].entries()) {
+    await b.news(filed(false, { x: AWAY }), one, two);
+    expect(count(b)).toEqual({ notes: i + 1, sounds: i + 1 });
+    await b.news(filed(false, { x: { back } }), one, two);
+    expect(count(b)).toEqual({ notes: i + 2, sounds: i + 2 });
+    expect(b.notes.at(-1)!.body).toContain("Did x.");
+  }
+  await b.news(filed(false, { x: "read" }), one, two);
+  expect(count(b)).toEqual({ notes: 3, sounds: 3 });
+});
+
+test("a report that time brought back calls as what it is, urgent or not, under the choices for that", async () => {
+  const called = async (c: Partial<Choices>) => {
+    const got: string[] = [];
+    for (const urgent of [true, false]) {
+      const b = browser({ kept: chosen({ notify: true, ...c }) }), t = await b.open(filed(urgent, { x: AWAY }));
+      await b.news(filed(urgent, { x: { back: T0 + 5000 } }), t);
+      if (b.notes.length) got.push(urgent ? "urgent" : "work");
+    }
+    return got;
+  };
+  expect(await called({})).toEqual(["urgent"]);
+  expect(await called({ work: true })).toEqual(["urgent", "work"]);
+  expect(await called({ questions: false })).toEqual([]);
+});
+
+test("a report that called doesn't call a second time when it is snoozed and the user brings it back early, or reads it", async () => {
+  for (const then of [{}, "read"] as const) {
+    const b = browser({ kept: chosen({ notify: true, work: true }) }), t = await b.open(EMPTY);
+    for (const x of [{}, AWAY, then]) await b.news(filed(false, { x }), t);
+    expect([then, b.notes.length]).toEqual([then, 1]);
+  }
+});
+
+test("a report that was there when the page opened doesn't call because it is read while it is snoozed", async () => {
+  const b = browser({ kept: chosen({ notify: true, work: true }) }), t = await b.open(filed(false, { x: {} }));
+  for (const x of [AWAY, "read"] as const) await b.news(filed(false, { x }), t);
+  expect(b.notes.map(n => n.body)).toEqual([]);
 });
 
 test("a click leads to the tab, the chat all of it stands in and what needs the user first there", async () => {

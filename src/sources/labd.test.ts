@@ -281,3 +281,23 @@ test("the whole list is read only for a followed job that the short one lacks, a
   await more();
   expect(new Set(reads)).toEqual(new Set(["short"]));
 });
+
+test("what a check of the output found is news once for each finding, and over when its agent said what came of it or the run ended", async () => {
+  const { id } = agent("c1", "/work"), look = looks();
+  const run = { ...job, spec: by({ claude: "c1" }), tasks: [part] }, check = { check: 4, level: 1, verdict: "look", why: "No plants by tick 300.", evidence: "0 plants", came_of: null };
+  await look([{ ...run, check: null }]);
+  expect(news).toEqual([]);
+  await look([{ ...run, check }]);
+  expect(news[0]).toMatchObject({ agent: id, kind: "trouble" });
+  expect(news[0]!.words).toContain("No plants by tick 300.");
+  expect(news[0]!.words).toContain("lab checks build --came-of");
+  await look([{ ...run, check: { ...check, level: 2, verdict: "answered", why: "Settled at tick 900." } }]);
+  const second = news.at(-1)!;
+  expect(second.key).not.toBe(news[0]!.key);
+  expect(over).not.toContain(second.key);
+  await look([{ ...run, check: { ...check, level: 2, came_of: "nothing" } }]);
+  expect(over).toContain(second.key);
+  over.length = 0;
+  await look([{ ...run, check, state: "cancelled" }]);
+  expect(over).toContain(news[0]!.key);
+});

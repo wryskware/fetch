@@ -3,7 +3,7 @@
 import { closeSync, openSync, readSync, statSync } from "node:fs";
 import type { Fetch } from "./fetch";
 import type { Store } from "./store/store";
-import type { Id, Task } from "./store/types";
+import { isRun, type Id, type Task } from "./store/types";
 
 export interface Waiting {
   id: Id;
@@ -135,7 +135,7 @@ export class Waits {
       if (on.some(l => l.state === "working" || l.state === "needs")) return null;
       if (w.began || (this.f.lastWords(w.other)?.at ?? 0) > w.since) return { short: "its agent came to rest", words: `The agent on “${t.title}” (topic ${w.other}) has ended its turn. The tool \`topic\` shows what it said.` };
       // It rests, but something will set it going.
-      if (on.some(l => this.of(l.id).length) || this.s.tasks({ topic: w.other }).some(t => !["agent", "checklist", "fetch"].includes(t.source))) return null;
+      if (on.some(l => this.of(l.id).length) || this.s.tasks({ topic: w.other }).some(isRun)) return null;
       return now - w.since < SHOWS ? null : { odd: true, short: "its agent does nothing", words: `The agent on “${t.title}” (topic ${w.other}) is at rest and has had no turn since you began to wait.` };
     }
     return null;

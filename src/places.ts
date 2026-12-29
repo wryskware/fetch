@@ -1,8 +1,7 @@
-//! Folders: which ones there are, which of the open workspaces suits one, and whether Claude Code will ask about it first.
-import { readFileSync } from "node:fs";
+//! Folders: which ones there are, and which of the open workspaces suits one.
 import { readdir } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 
 type Env = Record<string, string | undefined>;
 export const homeOf = (env: Env) => resolve(env.HOME || homedir());
@@ -84,17 +83,4 @@ export function namedIn(words: string, all: string[], home: string): string[] {
   const own = (f: string) => f.slice(f.lastIndexOf("/") + 1).toLowerCase();
   const many = Map.groupBy(hits, own);
   return hits.filter(f => many.get(own(f))!.length <= 3 || writes(words, f) || writes(words, shortPath(f, home)));
-}
-
-/** Whether Claude Code will first ask the owner if they trust the folder, which holds up an agent started there. A yes to a folder counts for
- * those in it. False when that can't be told. */
-export function asksTrust(path: string, env: Env): boolean {
-  try {
-    const { projects } = JSON.parse(readFileSync(join(env.CLAUDE_CONFIG_DIR || homeOf(env), ".claude.json"), "utf8")) as { projects?: Record<string, { hasTrustDialogAccepted?: boolean }> };
-    if (!projects) return false;
-    for (let p = path; ; p = dirname(p)) {
-      if (projects[p]?.hasTrustDialogAccepted) return false;
-      if (p === dirname(p)) return true;
-    }
-  } catch { return false; }
 }

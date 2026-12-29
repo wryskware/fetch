@@ -1,12 +1,16 @@
 // The files that agents attach or name, over real HTTP and from real folders: who gets them, in what parts, and as what. An agent chooses a file's name
 // and all that is in it, so what is tested most is that nothing of it can act as Fetch's own page. The expectations are HTTP's and the policy's own rules.
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 // @ts-expect-error the page is plain JavaScript, without types
 import { address } from "../web/dom.js";
 // @ts-expect-error the page is plain JavaScript, without types
+import { underWords } from "../web/fold.js";
+// @ts-expect-error the page is plain JavaScript, without types
 import * as markdown from "../web/markdown.js";
+import { Copies } from "./copies";
+import { keepShown } from "./pictures";
 import { png } from "./testing/desk-world";
 import { useDom, within as elements, wordsIn, type Element } from "./testing/page-dom";
 import { cleanUp, rig, tempHome, until } from "./testing/page-rig";
@@ -263,6 +267,80 @@ test("a path from the home folder is a link, and the page is not told where that
   expect(JSON.stringify(given)).not.toContain(home);
 });
 
+// ---- shown in a talk ----
+
+type Said = { id: string; text: string; direct?: boolean; how?: string; links?: Record<string, string>; pictures?: File[]; files?: File[]; plays?: File[] };
+/** A chat switched over to its agent, with these files in a folder, and the page open on it. */
+function talked(names: string[]) {
+  const r = rig({ file: true }), lake = r.topic("Lake survey"), dir = join(r.dir, "work"), at = (n: string) => join(dir, n);
+  mkdirSync(dir);
+  for (const n of names) writeFileSync(at(n), `this is ${n}`);
+  r.agents.lines.add(lake.agent);
+  const p = r.open();
+  r.fetch.talk.switch(lake.id, true);
+  let n = 0;
+  return {
+    r, p, lake, dir, at,
+    /** The agent writes this in its session. */
+    writes(text: string) { r.clock.now += 1000; r.agents.writes(lake.agent, { id: `t${++n}`, text, done: true, at: r.clock.now }); },
+    /** It wrote this before Fetch took down what a message shows. */
+    wrote(text: string) { r.clock.now += 1000; r.store.say({ who: "agent", kind: "said", chat: lake.id, text, agent: lake.agent, data: { direct: true } }); },
+    lines: async () => (await p.json(`/chat?id=${lake.id}`)).entries as Said[],
+    body: async (f: File) => (await p.get(`/file/${f.id}`)).text(),
+  };
+}
+/** All that stands under a line. */
+const under = (l: Said) => [l.pictures, l.files, l.plays].flatMap(f => f ?? []).map(f => f.name).sort();
+
+for (const how of ["writes", "wrote"] as const)
+  test(`in a talk the pictures, films and sounds that a text names by their whole path show with it, each once, and nothing else does${how === "wrote" ? ", also in a message from before" : ""}`, async () => {
+    const t = talked(["map.png", "shore.jpg", "tide.mp4", "bell.wav", "notes.md", "near.png", "example.png"]), { dir } = t;
+    t[how]([
+      `The map \`${dir}/map.png\`, again \`${dir}/map.png\`, and drawn: ![the map](${dir}/map.png)`, `![the shore](${dir}/shore.jpg)`, `Hear \`${dir}/bell.wav\` and see \`${dir}/tide.mp4\`. It is all in \`${dir}/notes.md\`.`,
+      `Not \`${dir}/gone.png\`, ![gone](${dir}/lost.png), \`near.png\`, ![near](near.png), ![near](./near.png) or ![notes](${dir}/notes.md).`,
+      `One writes \`![name](${dir}/example.png)\`, or:`, `\`\`\`md\n![name](${dir}/example.png)\n\`\`\``,
+    ].join("\n\n"));
+    const [line, ...more] = await t.lines();
+    expect([more, line!.direct]).toEqual([[], true]);
+    expect(line!.plays!.map(f => `${f.kind} ${f.name}`).sort()).toEqual(["audio bell.wav", "picture map.png", "picture shore.jpg", "video tide.mp4"]);
+    expect(under(line!)).toHaveLength(4);
+    for (const f of line!.plays!) expect(await t.body(f)).toBe(`this is ${f.name}`);
+    expect(linksIn(line!.text, line!.links).map(([words]) => words)).toContain(`${dir}/notes.md`);
+  });
+
+test("a picture written in a long piece of code is still only an example", async () => {
+  const t = talked(["example.png"]);
+  t.writes(`The page will be:\n\n\`\`\`md\n${"A line about the lake.\n".repeat(100)}![name](${t.dir}/example.png)\n\`\`\``);
+  expect((await t.lines()).map(under)).toEqual([[]]);
+});
+
+test("what an agent showed in a talk stays what it was when it writes over it or removes it", async () => {
+  const t = talked(["map.png", "tide.mp4"]);
+  t.writes(`![the map](${t.at("map.png")}) and \`${t.at("tide.mp4")}\``);
+  await until("copies are kept", () => { const files = t.r.store.withFiles().flatMap(w => w.files); return files.length === 2 && !files.some(f => f.startsWith(t.dir)); });
+  writeFileSync(t.at("map.png"), "another map");
+  rmSync(t.at("tide.mp4"));
+  const [line] = await t.lines();
+  expect((await Promise.all(line!.plays!.map(async f => [f.name, f.gone ?? false, await t.body(f)]))).sort()).toEqual([["map.png", false, "this is map.png"], ["tide.mp4", false, "this is tide.mp4"]]);
+});
+
+test("in a talk what came with a report shows under the agent's next words, a film that these name as well only once", async () => {
+  const t = talked(["map.png", "tide.mp4", "bell.wav"]);
+  ok(t.r.store.report(t.lake.agent, { text: `Hear \`${t.at("bell.wav")}\`.`, pictures: [t.at("map.png")], files: [t.at("tide.mp4")] }));
+  t.writes(`The tide is in \`${t.at("tide.mp4")}\`.`);
+  expect((underWords(await t.lines()) as Said[]).map(under)).toEqual([[], ["bell.wav", "map.png", "tide.mp4"]]);
+});
+
+test("in a talk what came with a report stays there when the user replied on its card before the agent wrote again", async () => {
+  const t = talked(["map.png"]), { id } = ok(t.r.store.report(t.lake.agent, { text: "Mapped.", pictures: [t.at("map.png")] }));
+  t.r.clock.now += 1000;
+  t.r.fetch.respond(id, { words: "Now the south shore." });
+  t.writes("I begin with the south shore.");
+  const lines = await t.lines();
+  expect(lines.map(l => l.how ?? l.text)).toEqual(["Mapped.", "replied", "I begin with the south shore."]);
+  expect((underWords(lines) as Said[]).map(under)).toEqual([["map.png"], [], []]);
+});
+
 // ---- attached ----
 
 test("each file that goes with a report or a question is told once with its name, kind and size, and whether it is gone; a relative path is left out", () => {
@@ -278,6 +356,17 @@ test("each file that goes with a report or a question is told once with its name
     expect(files.every(f => typeof f.id === "string" && f.id && typeof f.size === "number")).toBe(true);
     expect(JSON.stringify(files)).not.toContain(r.dir);
   }
+});
+
+test("a card that was found in an agent's words shows the pictures, films and sounds these name, each once, and nothing else", async () => {
+  const t = talked(["map.png", "tide.mp4", "bell.wav", "notes.md", "near.png"]), { r, p, dir } = t;
+  const found = `The map \`${dir}/map.png\`, again \`${dir}/map.png\`, with \`${dir}/tide.mp4\` and \`${dir}/bell.wav\`. It is all in \`${dir}/notes.md\`. Not \`near.png\` or \`${dir}/gone.png\`.\n\nWhich shore?`;
+  ok(r.store.ask(t.lake.agent, { kind: "direction", text: "Which shore?", found }));
+  const card = (await (await p.events()).till(x => x.kept?.queue.length)).kept.queue[0] as Said;
+  expect(card.files!.map(f => `${f.kind} ${f.name}`).sort()).toEqual(["audio bell.wav", "picture map.png", "video tide.mp4"]);
+  // Nor a second time as something its words can play.
+  expect(under(card)).toHaveLength(3);
+  for (const f of card.files!) expect(await t.body(f)).toBe(`this is ${f.name}`);
 });
 
 // ---- what agents show is kept ----
@@ -307,4 +396,27 @@ test("a picture and a film from an agent stay what they were when it writes over
   expect(asked.pictures.map((x: any) => x.name)).toEqual(["shore.png"]);
   expect(await read(`/picture/${asked.pictures[0].id}`)).toEqual(png("shore.png"));
   expect(await Promise.all(asked.files.map(async (f: File) => [f.name, String(await read(`/file/${f.id}`))]))).toEqual([["tide.mp4", "the first film"], ["plan.md", "two"]]);
+});
+
+test("the page says of a copy that isn't there whether its time was over or its disk can't be reached; of a file that never was one, only that it is gone", async () => {
+  const r = rig(), lake = r.topic("Lake survey"), disk = join(r.dir, "disk"), set = { folder: join(disk, "copies"), days: 10 }, at = (n: string) => join(r.dir, n);
+  mkdirSync(disk);
+  const copies = r.fetch.copies = new Copies({ dir: r.state, settings: () => set, needed: () => [], now: () => r.clock.now });
+  await copies.look();
+  const keep = async (n: string, days: number) => { writeFileSync(at(n), n); const p = await keepShown(r.state, at(n)), t = r.clock.now / 1000 - days * 86_400; utimesSync(p, t, t); return p; };
+  const all = [await keep("old.png", 20), await keep("shore.png", 1), at("never.png")];
+  ok(r.store.report(lake.agent, { text: "Here.", pictures: all, files: all }));
+  const told = () => { const e = r.page.lines(lake.id).entries[0] as any; return [e.pictures, e.files].map(l => l.map((f: any) => [f.name, "gone" in f ? f.gone : "there", "why" in f ? f.why : "says nothing"])); };
+  await copies.look();
+  const here = [["old.png", true, "expired"], ["shore.png", "there", "says nothing"], ["never.png", true, "says nothing"]];
+  expect(told()).toEqual([here, here]);
+  renameSync(disk, at("disk taken out"));
+  for (const noticed of [false, true]) {
+    if (noticed) await copies.look();
+    // Whether one had expired before can't be known now.
+    expect([noticed, ...told().map(l => [l[1], l[2]])]).toEqual([noticed, ...Array(2).fill([["shore.png", true, "away"], ["never.png", true, "says nothing"]])]);
+  }
+  renameSync(at("disk taken out"), disk);
+  await copies.look();
+  expect(told()).toEqual([here, here]);
 });

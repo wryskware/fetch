@@ -3,7 +3,7 @@ import { afterEach, expect, test } from "bun:test";
 import { phrase } from "../words";
 import { breakTable, cleanUp, DAY, dump, mend, open, random, tablesOf, tempFile } from "../testing/store";
 import type { Store } from "./store";
-import type { Delivery, Done, Option, Settled } from "./types";
+import { KINDS, type Delivery, type Done, type Option, type Settled } from "./types";
 
 afterEach(cleanUp);
 
@@ -108,6 +108,39 @@ test("asking again takes over the choices it leaves out, and none of the old ans
   expect(store.question(ask(store, ada, { follows: first, options: own }))!.asked.options).toEqual(own);
 });
 
+test("only a question of the same kind takes over choices and recommendation: a chore has none but its own, and another kind has to bring its own", () => {
+  const path = tempFile(), { store, clock, ada } = crew(path), own: Option[] = [{ label: "C", line: "fill it in" }], mine = { label: "C", why: "it is dry" }, leaks = { label: "B", why: "it leaks" };
+  for (const was of KINDS) for (const kind of KINDS) for (const had of [AB, undefined]) {
+    const on = `${kind} after ${was} ${had ? "with" : "without"} choices`;
+    if (!had && was === kind && kind !== "chore") continue;
+    clock.now += DAY; // so that ids made here cannot meet by chance
+    const first = ask(store, ada, { kind: was, options: had, pick: had && leaks });
+    good(store.answer(first, { words: "why not both?" }));
+    const settled = store.question(first), before = dump(path);
+    const next = (over: Partial<Parameters<Store["ask"]>[1]>) => store.ask(ada, { kind, text: "And now?", follows: first, ...over }), of = (over: Parameters<typeof next>[0]) => { const { follows, asked: { options, pick } } = store.question(good(next(over)).id)!; return { on, follows, options, pick }; };
+    for (const left of [{}, { options: [] }]) {
+      if (kind === "chore") for (const pick of [undefined, { label: "A", why: "simpler" }]) expect(of({ ...left, pick })).toEqual({ on, follows: first, options: [], pick: null });
+      else if (kind === was) for (const pick of [undefined, { label: "A", why: "simpler" }]) expect(of({ ...left, pick })).toEqual({ on, follows: first, options: AB, pick: pick ?? leaks });
+      else for (const pick of [undefined, leaks]) {
+        const r = next({ ...left, pick });
+        expect({ on, ok: r.ok, why: r.ok ? "" : r.why }).toEqual({ on, ok: false, why: expect.stringMatching(/give the options/) });
+        expect(dump(path), on).toBe(before);
+      }
+    }
+    for (const pick of [undefined, mine]) expect(of({ options: own, pick })).toEqual({ on, follows: first, options: own, pick: pick ?? null });
+    expect(store.question(first)).toEqual(settled);
+  }
+  // A report or a note asked nothing, so there is nothing to take over and nothing to miss.
+  for (const card of [good(store.report(ada, { text: "It is full." })).id, good(store.note(ada, "Mind the gap.")).id]) for (const kind of KINDS)
+    expect(store.question(good(store.ask(ada, { kind, text: "And now?", follows: card })).id)).toMatchObject({ kind, follows: card, asked: { options: [], pick: null } });
+});
+
+test("a recommendation said on a chore without choices recommends nothing", () => {
+  const { store, ada } = crew(), id = ask(store, ada, { kind: "chore", options: undefined });
+  good(store.reply(id, ada, { text: "Mind the cable.", pick: { label: "A", why: "simpler" } }));
+  expect(store.question(id)!.asked).toMatchObject({ options: [], pick: null });
+});
+
 test("new choices do away with the earlier form's pictures and its recommendation; new words alone keep both", () => {
   const { store, ada } = crew(), id = ask(store, ada, { pick: { label: "A", why: "simpler" }, pictures: ["/p/ab.png"] });
   good(store.revise(id, ada, { text: "Keep the small lake?" }));
@@ -154,7 +187,7 @@ test("whatever write fails, a change is there as a whole or not at all", () => {
   const actions = {
     answer: { write: (s: Store, q: string) => s.answer(q, { option: "A" }), whole: (s: Store, q: string) => s.question(q)?.settled?.how === "answered" && s.waiting().some(d => d.card === q) && s.onCard(q).some(m => m.kind === "settled"), least: 3 },
     close: { write: (s: Store, q: string) => s.closeQuestion(q), whole: (s: Store, q: string) => s.question(q)?.settled?.how === "closed" && s.onCard(q).some(m => m.kind === "settled"), least: 2 },
-    ask: { write: (s: Store, q: string, by: string) => s.ask(by, { kind: "look", text: "Blue?", follows: q }, `${q}-next`), whole: (s: Store, q: string) => s.open().some(o => o.id === `${q}-next`) && s.onCard(`${q}-next`).some(m => m.kind === "asked"), least: 3 },
+    ask: { write: (s: Store, q: string, by: string) => s.ask(by, { kind: "direction", text: "Blue?", follows: q }, `${q}-next`), whole: (s: Store, q: string) => s.open().some(o => o.id === `${q}-next`) && s.onCard(`${q}-next`).some(m => m.kind === "asked"), least: 3 },
   };
   for (const [name, { write, whole, least }] of Object.entries(actions)) {
     const path = tempFile(), { store, clock, ada } = crew(path);

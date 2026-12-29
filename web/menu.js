@@ -1,5 +1,6 @@
 // A small menu at the pointer, with what can be done with the thing under it.
 import { el } from "./dom.js";
+import { toField } from "./small.js";
 
 const ANEW = "It keeps its conversation and gets the tools and the version that are installed now.";
 /** What can be done with an agent. `how` is what the server is asked for; without one, it is to be shown in Corgi. */
@@ -15,11 +16,15 @@ export function choices(a) {
 /** What can be done with a topic or a project in the sidebar. */
 export const things = (x, project) => [
   { does: "rename", label: "Rename", says: project ? "Only its name in Fetch. Its folders stay as they are, and new work there still lands here." : "The name you give it stays." },
+  ...(project && x.id ? [{ does: "plan", label: "New plan", says: "Think something through before anybody builds it." }] : []),
+  ...(!project && !x.done && x.kind !== "plan" ? [{ does: "plan", label: "Plan", says: "Think through what comes next here, before anybody builds it." }] : []),
   ...(project ? [{ does: "folders", label: "Folders", says: "Which ones it has, and where its new work starts." }] : []),
   { does: "star", label: x.star ? "Take the star away" : "Give it a star", says: x.star ? "" : "It stays on top and in sight." },
+  ...(project ? [] : [x.done ? { does: "bring", label: "Bring it back", says: "It was archived. It gets the agent it had." } : { does: "archive", label: "Archive", says: "It leaves the sidebar, and its agent's tab closes. Nothing is deleted." }]),
 ];
 
 let shut = null;
+export const closeMenu = () => shut?.();
 /** Opens at a point of the window. Closes on a choice, on Escape, on a click elsewhere, and when what is under it moves away. */
 export function menu(x, y, name, items, pick) {
   shut?.();
@@ -32,7 +37,7 @@ export function menu(x, y, name, items, pick) {
     shut = null;
     away.abort();
     // A click elsewhere has its own idea of where the keyboard goes.
-    if (box.contains(document.activeElement) && e?.type !== "pointerdown") back?.isConnected ? back.focus({ preventScroll: true }) : document.getElementById("input")?.focus();
+    if (box.contains(document.activeElement) && e?.type !== "pointerdown") back?.isConnected ? back.focus({ preventScroll: true }) : toField(document.getElementById("input"));
     box.remove();
   }
   shut = close;

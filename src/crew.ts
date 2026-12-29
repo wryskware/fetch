@@ -43,9 +43,10 @@ export class Crew {
   constructor(private readonly f: Fetch) {}
   private get s() { return this.f.store; }
 
-  /** The agent words to a topic go to: one that lives, the busy one first; else the one last heard of. One with a part only when nobody has the whole. */
+  /** The agent words to a topic go to: one that lives, the busy one first; else the one last heard of. One with a part only when nobody has the whole. Nobody when
+   * the topic was archived and none of its agents has a tab any more. */
   first(topic: Id): Agent | null {
-    const on = this.s.agentsOn(topic).filter(a => a.provider !== "web"), whole = on.filter(a => !a.subject), of = whole.length ? whole : on;
+    const here = new Set(this.f.live(topic).map(l => l.id)), on = this.s.workersOn(topic).filter(a => here.has(a.id) || !this.s.retired(a.id)), whole = on.filter(a => !a.subject), of = whole.length ? whole : on;
     const rank = { working: 0, needs: 1, idle: 2, asleep: 3 }, live = this.f.live(topic).filter(l => of.some(a => a.id === l.id)).sort((a, b) => rank[a.state] - rank[b.state] || b.since - a.since)[0];
     return (live ? of.find(a => a.id === live.id) : of.sort((a, b) => b.seen - a.seen)[0]) ?? null;
   }
@@ -57,7 +58,7 @@ export class Crew {
   full(topic: Id, line: Id = "") { return +!!this.first(topic) + this.parts(topic).length + this.s.partsComing().filter(m => m.id !== line && m.about.includes(topic) && !this.s.begunBy(m.id)).length >= MOST; }
   /** As `on`, with those whose tab was closed: words about their part pick them up again. By topic, only where there are parts. */
   named(): Map<Id, Agent[]> {
-    const now = this.s.clock(), parts = this.s.agents().filter(a => a.subject && !a.over && now - a.seen < OLD && !this.s.topic(a.topic)?.closed);
+    const now = this.s.clock(), parts = this.s.agents().filter(a => a.subject && !a.over && now - a.seen < OLD && !this.s.topic(a.topic)?.closed && (!this.s.retired(a.id) || this.f.live(a.topic).some(l => l.id === a.id)));
     return new Map([...Map.groupBy(parts, a => a.topic)].map(([topic, on]) => { const first = this.first(topic); return [topic, first && !first.subject ? [first, ...on] : on]; }));
   }
 
@@ -86,6 +87,8 @@ export class Crew {
       if (this.busy.has(m.id)) continue;
       const a = this.s.begunBy(m.id), p = m.data.part as Begun, tab = this.s.launchOf(m.id);
       if (!a) {
+        // The user is asked about its folder.
+        if (this.s.launchAsks(m.id)) continue;
         if (tab ? now - tab >= COMES : now - Number(m.data.opened ?? m.at) >= TAKES) this.fail(m.id, m.data.opened ? "its tab opened, but no agent came up in it" : "Fetch was closed while it was being started", true);
         continue;
       }

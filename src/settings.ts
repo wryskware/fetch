@@ -16,15 +16,27 @@ export interface Config {
   assistant: ModelChoice;
   /** What sorts the messages agents leave in their own sessions. Without it, the assistant's own. */
   reader?: ModelChoice;
+  /** What says which of the earlier reports on a card still matter; null for nothing. */
+  summary: ModelChoice | null;
   agents: Runner[];
   /** The name of the one an agent starts on when nobody says. */
   default: string;
+  /** The name of the one that plans with the user, "" for the usual one. It has to be a Claude. */
+  planner?: string;
   /** Folders by a name of the user's. */
   folders: Record<string, string>;
   /** Where web chats leave what they send, "" for nowhere. Its token is in the file `relay-token` beside the settings. */
   relay: string;
+  /** Where the copies of what agents show are, "" for Fetch's own folder, and for how many days, 0 for good. */
+  copies: { folder: string; days: number };
+  /** After how many quiet days a topic that reached its goal is archived by itself, 0 for never. */
+  archiveDays: number;
   /** The Adobe Fonts project that has the page's own fonts, "" for none. */
   adobeFonts: string;
+  /** The https address where the user's other devices reach the page, "" for nowhere. Something on this computer passes on what comes there, such as Tailscale's Serve. */
+  address: string;
+  /** The copy of Fetch new versions come from, as a git remote or its address, "" for none. */
+  updatesFrom: string;
 }
 
 export const MODELS = { sonnet: "claude-sonnet-5-6", opus: "claude-opus-5-6", haiku: "claude-haiku-5-5", fable: "claude-fable-5-2" };
@@ -39,11 +51,21 @@ const FIRST = {
   default: "Opus high", folders: {},
 };
 
+/** Reading along on every card has to cost little, and what it misses is missed unseen. */
+const SUMMARY = { model: MODELS.sonnet, effort: "low" };
+
 /** Models and efforts go on a command line. */
 const word = (v: unknown): v is string => typeof v === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(v);
 
 /** It becomes part of an address and of the page. */
 const project = (v: unknown): v is string => typeof v === "string" && /^[a-z0-9]{4,16}$/.test(v);
+/** The address as a browser shows it, "" for what can't be one. Never without https: whoever has the page's key has the user's agents. */
+function httpsAt(v: string): string {
+  try { const u = new URL(v); return u.protocol === "https:" && /^([a-z0-9-]+\.)+[a-z][a-z0-9-]*$/.test(u.hostname) && !u.username ? u.origin : ""; } catch { return ""; }
+}
+
+/** It goes to git: no option, and none of the addresses that have git run a program ("ext::"). */
+const remote = (v: unknown): v is string => typeof v === "string" && v.length <= 300 && /^(?!-)(?![a-z0-9+.-]*::)[^\s\p{Cc}]+$/iu.test(v);
 
 /** "sonnet high", "sonnet" or "high": what is left out stays as it is. */
 export function modelChoice(args: string, now: ModelChoice): ModelChoice {
@@ -58,10 +80,16 @@ export function settingsPath(env: Env = process.env): string {
   return env.FETCH_CONFIG || join(env.XDG_CONFIG_HOME || join(env.HOME || homedir(), ".config"), "fetch", "config.json");
 }
 
+const homely = (path: string, home: string) => (path === "~" ? home : path.startsWith("~/") ? join(home, path.slice(2)) : path);
+/** Long enough to look something up again, and short enough that films don't pile up. */
+const DAYS = 30;
+/** Long enough that the user has seen how it ended. */
+const ARCHIVE = 3;
+
 export function parseSettings(text: string, home = process.env.HOME || homedir()): Config {
   const v = JSON.parse(text);
   if (!v || typeof v !== "object") throw Error("the file is not a JSON object");
-  const claude = (what: "assistant" | "reader"): ModelChoice => {
+  const claude = (what: "assistant" | "reader" | "summary"): ModelChoice => {
     const a = v[what];
     if (!word(a?.model) || !word(a?.effort)) throw Error(`${what} needs a model and an effort`);
     if (!a.model.startsWith("claude-")) throw Error(`the ${what} runs on Claude, so its model must be a claude- id, not "${a.model}"`);
@@ -79,27 +107,42 @@ export function parseSettings(text: string, home = process.env.HOME || homedir()
   }
   const usual = v.default ?? agents[0]!.name;
   if (!agents.some(a => a.name === usual)) throw Error(`default "${usual}" is not one of the agents`);
+  const planner = v.planner ?? "";
+  if (planner && !agents.some(a => a.name === planner && a.agent === "claude")) throw Error(`planner "${planner}" is not one of the agents that run in Claude Code`);
   const folders: Record<string, string> = {};
   for (const [name, path] of Object.entries(v.folders ?? {})) {
-    const full = typeof path === "string" ? (path === "~" ? home : path.startsWith("~/") ? join(home, path.slice(2)) : path) : "";
+    const full = typeof path === "string" ? homely(path, home) : "";
     if (!isAbsolute(full)) throw Error(`the folder "${name}" needs an absolute path`);
     folders[name] = normalize(full).replace(/(.)\/$/, "$1");
   }
+  const copies = v.copies ?? {}, at = typeof copies.folder === "string" ? copies.folder && normalize(homely(copies.folder, home)).replace(/(.)\/$/, "$1") : copies.folder ?? "", days = copies.days ?? DAYS;
+  if (typeof at !== "string" || (at && (!isAbsolute(at) || at.split("/").filter(Boolean).length < 2))) throw Error("the folder for copies needs an absolute path, and one of its own");
+  if (!Number.isInteger(days) || days < 0 || days > 36_500) throw Error("copies are kept for a whole number of days, or 0 for good");
+  const quiet = v.archiveDays ?? ARCHIVE;
+  if (!Number.isInteger(quiet) || quiet < 0 || quiet > 365) throw Error("archiveDays is a whole number of days, or 0 for never");
   if (v.relay !== undefined && typeof v.relay !== "string") throw Error("relay is the address web chats post to");
   if (v.adobeFonts !== undefined && v.adobeFonts !== "" && !project(v.adobeFonts)) throw Error("adobeFonts is the id of an Adobe Fonts project, such as abc1def");
-  return { assistant: claude("assistant"), ...(v.reader && { reader: claude("reader") }), agents, default: usual, folders, relay: v.relay ?? "", adobeFonts: v.adobeFonts ?? "" };
+  if (v.address !== undefined && v.address !== "" && (typeof v.address !== "string" || httpsAt(v.address) !== v.address)) throw Error("address is where your other devices reach the page, such as https://computer.example.ts.net with nothing behind it");
+  if (v.updatesFrom !== undefined && v.updatesFrom !== "" && !remote(v.updatesFrom)) throw Error("updatesFrom is a git remote or its address, such as computer.local:fetch");
+  return { assistant: claude("assistant"), ...(v.reader && { reader: claude("reader") }), summary: v.summary === undefined ? SUMMARY : v.summary ? claude("summary") : null, agents, default: usual, ...(planner && { planner }), folders, relay: v.relay ?? "", copies: { folder: at, days }, archiveDays: quiet, adobeFonts: v.adobeFonts ?? "", address: v.address ?? "", updatesFrom: homely(v.updatesFrom ?? "", home) };
 }
 
 /** The file as the page shows it, or why it can't be read. */
-export type SettingsState = { /** Where it is. */ file: string; /** Names what is in it now. */ mark: string; broken: string } & Partial<{ assistant: ModelChoice; reader: ModelChoice | null; agents: Runner[]; default: string; folders: { name: string; path: string }[]; relay: string; adobeFonts: string; token: boolean; models: string[]; efforts: string[] }>;
+export type SettingsState = { /** Where it is. */ file: string; /** Names what is in it now. */ mark: string; broken: string } & Partial<{ assistant: ModelChoice; reader: ModelChoice | null; summary: ModelChoice | null; agents: Runner[]; default: string; planner: string; folders: { name: string; path: string }[]; relay: string; copies: { folder: string; days: number }; archiveDays: number; adobeFonts: string; address: string; updatesFrom: string; token: boolean; models: string[]; efforts: string[] }>;
 const markOf = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 16);
 
 /** What is in the file after one change made on the page. Only what the change names differs, and nothing is checked here that `parseSettings` checks:
  * - assistant, reader: `model` and `effort`; the reader without a model runs on the assistant's.
+ * - summary: the same; without a model there is none.
  * - agent: `was` is the name it had, "" for a new one; with `usual` it becomes the usual one.
+ * - planner: `name`, the agent that plans with the user, "" for the usual one.
  * - folder: the same with `name` and `path`.
  * - drop-agent, drop-folder: `name`.
- * - fonts: `project`, its id or what Adobe gives to paste, "" for none. */
+ * - copies: `folder`, "" for Fetch's own, or `days`, 0 for good.
+ * - archive: `days`, 0 for never.
+ * - fonts: `project`, its id or what Adobe gives to paste, "" for none.
+ * - address: `address`, with or without the https:// before it, "" for none.
+ * - updates: `from`, a git remote or its address, "" for none. */
 export function edited(file: any, c: Record<string, unknown>): object {
   const s = (k: string) => (typeof c[k] === "string" ? (c[k] as string).trim() : ""), name = s("name"), was = s("was"), nameOf = (a: any) => String(a?.name ?? "").trim();
   const agents = (Array.isArray(file.agents) ? file.agents : []) as any[], usual = file.default ?? nameOf(agents[0]), folders = Object.entries(file.folders ?? {}), gone = (what: string) => Error(`There is no ${what} called “${was || name}” any more.`);
@@ -110,15 +153,21 @@ export function edited(file: any, c: Record<string, unknown>): object {
       const { reader: _, ...rest } = file;
       return rest;
     }
+    case "summary": return { ...file, summary: s("model") ? { ...file.summary, ...modelChoice(`${s("model")} ${s("effort")}`, file.summary ?? SUMMARY) } : null };
     case "agent": {
       const now = { name, agent: s("agent"), model: s("model"), effort: s("effort"), for: s("for") };
       if (was && !agents.some(a => nameOf(a) === was)) throw gone("agent");
-      return { ...file, agents: was ? agents.map(a => (nameOf(a) === was ? { ...a, ...now } : a)) : [...agents, now], ...((c.usual === true || (was === usual && file.default !== undefined)) && { default: name }) };
+      return { ...file, agents: was ? agents.map(a => (nameOf(a) === was ? { ...a, ...now } : a)) : [...agents, now], ...(was && file.planner === was && { planner: name }), ...((c.usual === true || (was === usual && file.default !== undefined)) && { default: name }) };
     }
     case "drop-agent":
       if (!agents.some(a => nameOf(a) === name)) throw gone("agent");
       if (name === usual) throw Error(`“${name}” is the usual one. Make another one the usual one first.`);
+      if (name === file.planner) throw Error(`Plans are made with “${name}”. Choose another one for them first.`);
       return { ...file, agents: agents.filter(a => nameOf(a) !== name) };
+    case "planner": {
+      const { planner: _, ...rest } = file;
+      return name ? { ...file, planner: name } : rest;
+    }
     case "folder":
       if (!name || name.length > 40) throw Error("A folder needs a name of 1 to 40 characters.");
       if (was && !folders.some(([n]) => n === was)) throw gone("folder");
@@ -133,6 +182,27 @@ export function edited(file: any, c: Record<string, unknown>): object {
     const { adobeFonts: _, ...rest } = file, said = s("project"), id = /(?:^|\/\/|["'\s])use\.typekit\.net\/([a-z0-9]+)\.(?:css|js)/.exec(said)?.[1] ?? said;
     if (id && !project(id)) throw Error("That is no Adobe Fonts project. Paste its id, or the line Adobe gives you for it.");
     return id ? { ...file, adobeFonts: id } : rest;
+  }
+  if (c.do === "archive") {
+    if (typeof c.days !== "number") throw Error("Fetch doesn't know that setting.");
+    return { ...file, archiveDays: c.days };
+  }
+  if (c.do === "copies") {
+    if (typeof c.folder !== "string" && typeof c.days !== "number") throw Error("Fetch doesn't know that setting.");
+    const { folder, days, ...more } = file.copies ?? {}, at = typeof c.folder === "string" ? s("folder") : folder, n = typeof c.days === "number" ? c.days : days;
+    return { ...file, copies: { ...more, ...(at && { folder: at }), ...(n !== undefined && { days: n }) } };
+  }
+  if (c.do === "address") {
+    if (typeof c.address !== "string") throw Error("Fetch doesn't know that setting.");
+    const { address: _, ...rest } = file, said = s("address"), at = httpsAt(/^[a-z]+:\/\//i.test(said) ? said : `https://${said}`);
+    if (said && !at) throw Error("That is no https address. It looks like https://computer.example.ts.net.");
+    return said ? { ...file, address: at } : rest;
+  }
+  if (c.do === "updates") {
+    if (typeof c.from !== "string") throw Error("Fetch doesn't know that setting.");
+    const { updatesFrom: _, ...rest } = file, from = s("from");
+    if (from && !remote(from)) throw Error("That is no git remote. It looks like computer.local:fetch, or is the name of one.");
+    return from ? { ...file, updatesFrom: from } : rest;
   }
   throw Error("Fetch doesn't know that setting.");
 }
@@ -174,7 +244,7 @@ export class Settings {
     const file = shortPath(this.path, homeOf(process.env));
     try {
       const text = readFileSync(this.path, "utf8"), c = parseSettings(text), folders = Object.entries(JSON.parse(text).folders ?? {}) as [string, string][];
-      return { file, mark: markOf(text), broken: "", assistant: c.assistant, reader: c.reader ?? null, agents: c.agents, default: c.default, folders: folders.map(([name, path]) => ({ name, path })), relay: c.relay, adobeFonts: c.adobeFonts, token: !!this.relayToken(), models: Object.values(MODELS), efforts: EFFORTS };
+      return { file, mark: markOf(text), broken: "", assistant: c.assistant, reader: c.reader ?? null, summary: c.summary, agents: c.agents, default: c.default, planner: c.planner ?? "", folders: folders.map(([name, path]) => ({ name, path })), relay: c.relay, copies: { folder: JSON.parse(text).copies?.folder ?? "", days: c.copies.days }, archiveDays: c.archiveDays, adobeFonts: c.adobeFonts, address: c.address, updatesFrom: JSON.parse(text).updatesFrom ?? "", token: !!this.relayToken(), models: Object.values(MODELS), efforts: EFFORTS };
     } catch (e) { return { file, mark: "", broken: (e as Error).message }; }
   }
 

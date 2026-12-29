@@ -2,6 +2,7 @@
 //! A claim is taken before anything leaves, so one whose holder died says: this may have arrived.
 import type { Store } from "../store/store";
 import type { Id } from "../store/types";
+import { runs } from "../store/store";
 
 /** Longer than any command to Corgi may take. */
 const SENDING = 3 * 60_000;
@@ -50,6 +51,14 @@ export class Claims {
   opening(what: string): "no" | "coming" | "late" {
     const r = this.store.db.one("select until from opening where what = ?", what);
     return !r ? "no" : r.until > this.store.clock() ? "coming" : "late";
+  }
+  /** The same for the first agent of a topic. One whose tab waits for the user is still on its way, however long that takes. */
+  arriving(topic: Id): "no" | "coming" | "late" {
+    const tabs = this.store.launches().filter(l => l.topic === topic && !l.subject), claim = this.store.db.one("select until from opening where what = ?", `topic ${topic}`);
+    if (tabs.some(l => l.told !== "left" && runs(l.pid))) return "coming";
+    // The user let go of the one this was for.
+    if (claim && tabs.some(l => l.told === "left" && l.at >= claim.until - OPENING)) return "no";
+    return this.opening(`topic ${topic}`);
   }
   opened(what: string) { this.store.db.run("delete from opening where what = ?", what); }
 }

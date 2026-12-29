@@ -1,9 +1,9 @@
 // The agents' tools as commands: who is calling, what the words after a command mean, and the real `./fetch` as agents, the mod and Codex run it. What the
 // tools do with their input is tested in desk.test.ts.
 import { afterEach, expect, test } from "bun:test";
-import { existsSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { TOOLS } from "../../mod/hooks/tools";
+import { PLANNERS, TOOLS } from "../../mod/hooks/tools";
 import { deskCleanUp, place, png } from "../testing/desk-world";
 import { dump } from "../testing/store";
 import { agentCommand, inputOf } from "./cli";
@@ -66,6 +66,72 @@ test("an agent that another one runs in its own pane works on that one's topic",
   const [first, second] = p.look(s => s.reports(0));
   expect([first!.agent, second!.agent]).toEqual(["claude:in-seven", "codex:t1"]);
   expect(second!.about).toEqual(first!.about);
+});
+
+// ---- a program that is no agent ----
+
+/** A topic with an agent of its own, on which a program may report. */
+function watched() {
+  const p = place([{ id: 7, provider: "claude", session: "ada" }]);
+  const topic = p.look(s => { const t = s.makeTopic({ title: "The lake" }).id; s.seen({ provider: "claude", session: "ada", topic: t, name: "ada", folder: "/w/lake" }); return t; });
+  return { p, topic, who: { FETCH_PROGRAM: "Backup", FETCH_TOPIC: topic } as Record<string, string>, ada: () => p.look(s => s.agent("claude:ada")) };
+}
+/** Who sent a report, by the name the user reads. */
+const senders = (p: Place) => p.look(s => s.reports(0).map(m => [s.agent(m.agent)!.name, m.about, m.text]));
+
+test("./fetch report files a program's report on its topic under its own name, with its pictures and as urgent as it says", async () => {
+  const { p, topic, who } = watched(), picture = join(p.dir, "disk.png");
+  writeFileSync(picture, png("full"));
+  expect(await p.fetch(["report", "The disk is full.", "--priority", "high", "--picture", picture], who)).toMatchObject({ code: 0, err: "" });
+  expect((await p.fetch(["report", "--stdin"], who, "Room again.\nAll is well.\n")).code).toBe(0);
+  rmSync(picture);
+  expect(senders(p)).toEqual([["Backup", [topic], "The disk is full."], ["Backup", [topic], "Room again.\nAll is well."]]);
+  const [urgent, plain] = p.look(s => s.reports(0));
+  expect([urgent!.data.urgent, plain!.data.urgent]).toEqual([true, undefined]);
+  expect(urgent!.pictures.map(f => readFileSync(f).equals(png("full")))).toEqual([true]);
+  expect(p.look(s => s.topics().map(t => [t.id, t.title]))).toEqual([[topic, "The lake"]]);
+}, 20_000);
+
+test("what a program reports is its own, whatever session it was started from, and that session's agent is left as it was", async () => {
+  for (const session of [CLAUDE("ada"), { CORGI_PANE: "7" }, { ...CLAUDE("ada"), CORGI_PANE: "7" }, CLAUDE("nobody-yet"), { CODEX_THREAD_ID: "t1", CODEX_SANDBOX: "seatbelt" }] as Record<string, string>[]) {
+    const { p, topic, who, ada } = watched(), before = ada(), what = JSON.stringify(session);
+    expect((await run(p, ["report", "The disk is full."], { ...session, ...who })).code, what).toBe(0);
+    expect(senders(p), what).toEqual([["Backup", [topic], "The disk is full."]]);
+    expect(ada(), what).toEqual(before);
+    expect(agents(p).filter(id => /^(claude|codex):/.test(id)), what).toEqual(["claude:ada"]);
+  }
+});
+
+test("a program can only report: anything else is refused with a reason and stores nothing, also inside an agent's session", async () => {
+  const { p, who } = watched(), card = p.look(s => { const r = s.ask("claude:ada", { kind: "chore", text: "Plug it in." }); if (!r.ok) throw Error(r.why); return r.id; }), before = dump(p.database);
+  // Each is whole, so that nothing but who calls is in its way.
+  const all: [string[], string?][] = [[["ask", "--kind", "chore", "--question", "Plug it in?"]], [["reply", card, "On the left."]], [["withdraw", card]], [["cards"]], [["topic"]], [["note", "The key is under the stone."]], [["task", "Dig", "--step", "dig"]],
+    [["wait", "--for", "the build", "--minutes", "5"]], [["tell", "ada", "Look."]], [["second", "the map", "Draw it."]], [["checklist"], JSON.stringify({ steps: [{ text: "dig", done: false }], now: "" })],
+    [["tool", "ask_user"], JSON.stringify({ kind: "chore", question: "Plug it in?" })], [["tool", "report_to_user"], JSON.stringify({ text: "The disk is full." })]];
+  for (const session of [{}, CLAUDE("ada")]) for (const [args, stdin] of all) {
+    expect(await run(p, args, { ...who, ...session }, stdin), args.join(" ")).toEqual({ code: 1, out: "", err: expect.stringMatching(/program.*only report/) });
+    expect(dump(p.database), args.join(" ")).toBe(before);
+  }
+});
+
+test("a program without a topic that is there, or without a name, files nothing", async () => {
+  const { p, topic } = watched(), before = dump(p.database);
+  const cases: [Record<string, string>, RegExp][] = [[{ FETCH_PROGRAM: "Backup" }, /FETCH_TOPIC/], [{ FETCH_PROGRAM: "Backup", FETCH_TOPIC: " " }, /FETCH_TOPIC/], [{ FETCH_PROGRAM: "Backup", FETCH_TOPIC: "20300101-aaaaa" }, /20300101-aaaaa/],
+    // The agent it runs in has a topic, which is not the program's.
+    [{ ...CLAUDE("ada"), FETCH_PROGRAM: "Backup" }, /FETCH_TOPIC/], [{ FETCH_PROGRAM: " \t\n", FETCH_TOPIC: topic }, /session/]];
+  for (const [who, why] of cases) {
+    expect(await run(p, ["report", "The disk is full."], who), JSON.stringify(who)).toEqual({ code: 1, out: "", err: expect.stringMatching(why) });
+    expect(dump(p.database), JSON.stringify(who)).toBe(before);
+  }
+});
+
+test("a program is one sender on a topic however often it reports, and on two topics each report stays on its own", async () => {
+  const { p, topic, who } = watched(), other = p.look(s => s.makeTopic({ title: "The sky" }).id), sky = { ...who, FETCH_TOPIC: other };
+  for (const [words, env] of [["one", who], ["two", sky], ["three", who], ["four", sky]] as const) expect((await run(p, ["report", words], env)).code).toBe(0);
+  expect(senders(p)).toEqual([["Backup", [topic], "one"], ["Backup", [other], "two"], ["Backup", [topic], "three"], ["Backup", [other], "four"]]);
+  const by = p.look(s => s.reports(0).map(m => m.agent));
+  expect([by[0] === by[2], by[1] === by[3]]).toEqual([true, true]);
+  expect(p.look(s => [topic, other].map(t => s.agentsOn(t).filter(a => a.name === "Backup").length))).toEqual([1, 1]);
 });
 
 // ---- what the mod runs at its own time ----
@@ -176,7 +242,7 @@ test("./fetch mcp serves the same tools to Codex, and each conversation through 
   const said = ran.out.trim().split("\n").map(l => JSON.parse(l)), byId = (id: number) => said.find(m => m.id === id);
   expect(said).toHaveLength(9); // One for each request and one for the line that was no JSON; none for the notification.
   expect(byId(1).result).toMatchObject({ protocolVersion: "2025-06-18", capabilities: { tools: {} } });
-  expect(byId(2).result.tools).toEqual(TOOLS.map(({ name, description, inputSchema }) => JSON.parse(JSON.stringify({ name, description, inputSchema }))));
+  expect(byId(2).result.tools).toEqual(TOOLS.filter(t => !PLANNERS.includes(t.name)).map(({ name, description, inputSchema }) => JSON.parse(JSON.stringify({ name, description, inputSchema }))));
   expect(p.look(s => s.reports(0).map(m => [m.agent, m.text]))).toEqual([["codex:t1", "From the first."], ["codex:t2", "From the second."], ["codex:t1", "From the first again."]]);
   expect(byId(3).result.isError).toBeUndefined();
   expect(byId(6).result.isError).toBe(true);

@@ -1,4 +1,4 @@
-// Clearing up: the topics that went quiet, for the user to look through once and clear together with their agents' tabs.
+// "Clean up": the topics that went quiet, for the user to look through once and archive together with their agents' tabs.
 import { el } from "./dom.js";
 import { inline } from "./markdown.js";
 import { span } from "./side.js";
@@ -8,7 +8,7 @@ export const AGES = [[1, "a day"], [2, "2 days"], [7, "a week"], [14, "2 weeks"]
 const many = (n, one, more = `${one}s`) => `${n} ${n === 1 ? one : more}`;
 
 /** The topics in the sidebar's order of projects, the longest quiet first, and which of them are ticked: those quiet for so many days, and the tabs that
- * an earlier clearing left. */
+ * an earlier time left. */
 export function sorted(topics, projects, days, now) {
   const place = id => { const i = projects.findIndex(p => p.id === id); return i < 0 ? projects.length : i; };
   const all = topics.map(t => ({ ...t, on: t.done || now - t.last >= days * DAY })).sort((a, b) => place(a.project) - place(b.project) || a.last - b.last);
@@ -16,12 +16,12 @@ export function sorted(topics, projects, days, now) {
 }
 /** What the button does, in words. */
 export function deed(ticked, shells) {
-  const open = ticked.filter(t => !t.done).length, tabs = ticked.reduce((n, t) => n + t.tabs, 0) + shells, what = [open && `clear ${many(open, "topic")}`, tabs && `close ${many(tabs, "tab")}`].filter(Boolean).join(" and ");
+  const open = ticked.filter(t => !t.done).length, tabs = ticked.reduce((n, t) => n + t.tabs, 0) + shells, what = [open && `archive ${many(open, "topic")}`, tabs && `close ${many(tabs, "tab")}`].filter(Boolean).join(" and ");
   return what && what[0].toUpperCase() + what.slice(1);
 }
 /** What came of it. */
 export function outcome(r) {
-  return [r.topics.length && `${many(r.topics.length, "topic")} cleared`, r.tabs && `${many(r.tabs, "tab")} closed`].filter(Boolean).join(", ") || "Nothing was cleared";
+  return [r.topics.length && `${many(r.topics.length, "topic")} archived`, r.tabs && `${many(r.tabs, "tab")} closed`].filter(Boolean).join(", ") || "Nothing was archived";
 }
 
 /** `ask(path, body)` gives the server's answer or throws. `projects()` are those of the sidebar, in its order. */
@@ -29,7 +29,7 @@ export function clearing(box, { ask, projects, show }) {
   let days = 2, seen = null, turn = 0;
   const button = (label, does, cls = "quiet") => el("button", { type: "button", class: cls, onclick: does }, label);
   const close = () => box.close();
-  const frame = (...kids) => box.replaceChildren(el("div", { class: "sheet" }, el("header", {}, el("h2", {}, "Clear up"), button("Close", close)), ...kids));
+  const frame = (...kids) => box.replaceChildren(el("div", { class: "sheet" }, el("header", {}, el("h2", {}, "Clean up"), button("Close", close)), ...kids));
   const trouble = e => (e instanceof TypeError ? "Fetch isn't running." : e.message);
 
   async function load() {
@@ -38,7 +38,7 @@ export function clearing(box, { ask, projects, show }) {
     try { const r = await ask("/tidy"); if (mine === turn) { seen = r; choose(); } } catch (e) { if (mine === turn) frame(el("p", { class: "bad", role: "alert" }, trouble(e))); }
   }
   function row(t) {
-    return el("label", { class: "tick" }, el("input", { type: "checkbox", checked: t.on, value: t.id }), el("span", {}, el("b", {}, t.title), t.done ? el("small", {}, "Cleared already; its tab is still open") : t.status && el("small", { class: "one" }, inline(t.status))),
+    return el("label", { class: "tick" }, el("input", { type: "checkbox", checked: t.on, value: t.id }), el("span", {}, el("b", {}, t.title), t.done ? el("small", {}, "Archived already; its tab is still open") : t.status && el("small", { class: "one" }, inline(t.status))),
       el("span", { class: "age" }, span(Math.max(0, seen.at - t.last)), t.tabs > 0 && el("small", {}, many(t.tabs, "tab"))));
   }
   function grouped(list) {
@@ -53,7 +53,7 @@ export function clearing(box, { ask, projects, show }) {
       old.length ? grouped(old) : el("p", { class: "none" }, `No topic has been quiet for ${AGES.find(a => a[0] === days)[1]}.`),
       fresh.length > 0 && el("details", {}, el("summary", {}, many(fresh.length, "more recent topic")), grouped(fresh)),
       seen.shells.length > 0 && el("fieldset", {}, el("legend", {}, "Corgi"), el("label", { class: "tick" }, el("input", { type: "checkbox", "data-shells": "1" }), el("span", {}, el("b", {}, many(seen.shells.length, "empty shell")), el("small", {}, `Nothing runs in them, and they may be your own: ${[...places].sort((a, b) => b[1] - a[1]).map(([n, c]) => (c > 1 ? `${n} (${c})` : n)).join(", ")}`)), el("span", { class: "age" }))),
-      seen.cleared.length > 0 && el("details", {}, el("summary", {}, "Done and cleared before"), seen.cleared.map(t => el("p", { class: "tick was" }, el("span", {}, el("b", {}, t.title)), button("Bring back", async e => { const b = e.currentTarget; b.disabled = true; try { await ask("/bring", { topics: [t.id] }); b.replaceWith(el("span", { class: "age" }, "Back")); } catch (x) { say(trouble(x)); b.disabled = false; } })))));
+      seen.cleared.length > 0 && el("details", {}, el("summary", {}, "Archived before"), seen.cleared.map(t => el("p", { class: "tick was" }, el("span", {}, el("b", {}, t.title)), button("Bring back", async e => { const b = e.currentTarget; b.disabled = true; try { await ask("/bring", { topics: [t.id] }); b.replaceWith(el("span", { class: "age" }, "Back")); } catch (x) { say(trouble(x)); b.disabled = false; } })))));
     const note = el("p", { class: "bad", role: "alert", hidden: true }), say = text => { note.textContent = text; note.hidden = !text; };
     const ticked = () => [...list.querySelectorAll("input[value]:checked")].flatMap(i => by.get(i.value) ?? []), shells = () => (list.querySelector("[data-shells]")?.checked ? seen.shells : []);
     const count = () => {
@@ -69,14 +69,14 @@ export function clearing(box, { ask, projects, show }) {
     go.addEventListener("click", async () => {
       const what = { topics: ticked().map(t => t.id), shells: shells().map(s => s.pane), at: seen.at };
       for (const b of box.querySelectorAll("button, input")) b.disabled = true;
-      go.textContent = "Clearing…";
+      go.textContent = "Archiving…";
       say("");
       try { after(await ask("/clear", what)); } catch (e) { for (const b of box.querySelectorAll("button, input")) b.disabled = false; count(); say(trouble(e)); }
     });
     frame(
-      el("p", { class: "lead" }, "Cleared topics leave the sidebar, and their agents' tabs in Corgi close. Nothing is deleted: write to a topic, or bring it back here, and its agent picks up where it was."),
+      el("p", { class: "lead" }, "Archived topics leave the sidebar, and their agents' tabs in Corgi close. Nothing is deleted. Bring one back here and it has its old agent again; write to one, and a new agent starts there with a short summary."),
       el("div", { class: "ages", role: "group", "aria-label": "Tick topics quiet for" }, "Quiet for at least", AGES.map(([n, label]) => el("button", { type: "button", "aria-pressed": String(n === days), onclick: () => { days = n; choose(); box.querySelector(".ages [aria-pressed=true]").focus(); } }, label))),
-      seen.trouble && el("p", { class: "bad" }, `Corgi can't be asked now, so nothing can be cleared: ${seen.trouble}.`), list,
+      seen.trouble && el("p", { class: "bad" }, `Corgi can't be asked now, so nothing can be archived: ${seen.trouble}.`), list,
       el("footer", {}, note, seen.busy > 0 && el("small", {}, `${many(seen.busy, "topic")} not shown: something goes on there, you have it open in Corgi, or it has a star.`), nothing, go));
     count();
     if (seen.trouble) go.disabled = true;

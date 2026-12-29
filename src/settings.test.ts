@@ -11,7 +11,7 @@ beforeEach(() => { home = tempHome(); path = join(home, "own", "config.json"); e
 afterEach(cleanUp);
 
 const { opus, sonnet, haiku } = MODELS;
-const base = (): Config => ({ assistant: { model: opus, effort: "medium" }, agents: [{ name: "Plain", agent: "claude", model: opus, effort: "high", for: "ordinary work" }], default: "Plain", folders: { lake: "/w/lake" }, relay: "", adobeFonts: "" });
+const base = (): Config => ({ assistant: { model: opus, effort: "medium" }, agents: [{ name: "Plain", agent: "claude", model: opus, effort: "high", for: "ordinary work" }], default: "Plain", folders: { lake: "/w/lake" }, summary: null, relay: "", copies: { folder: "", days: 30 }, archiveDays: 5, adobeFonts: "", address: "", updatesFrom: "" });
 /** With settings this program does not know, at three depths. */
 const rich = () => ({ colour: { page: "blue" }, ...base(), assistant: { ...base().assistant, budget: 3 }, reader: { model: haiku, effort: "low" }, agents: base().agents.map(a => ({ ...a, since: 2026 })), folders: { lake: "~/lake" } });
 const read = () => readFileSync(path, "utf8");
@@ -158,6 +158,68 @@ test("a change on the page changes what it names and nothing else, known or not"
   expect(change({ do: "reader", model: "" })).toEqual(rest);
 });
 
+test("what reads the earlier reports has a model when the file says nothing of it, none with null, and is changed and switched off on the page", () => {
+  const { summary: _, ...silent } = several(), own = { model: haiku, effort: "high" }, as = (summary: unknown) => parseSettings(JSON.stringify({ ...silent, summary })).summary;
+  expect(parseSettings(JSON.stringify(silent)).summary).toEqual({ model: expect.stringMatching(/^claude-/), effort: expect.stringMatching(/./) });
+  expect([as(null), as(own)]).toEqual([null, own]);
+  for (const bad of [{ model: "gpt-6.3-astra", effort: "high" }, { model: haiku }, "haiku", {}]) expect(() => as(bad), JSON.stringify(bad)).toThrow();
+  for (const was of [silent, { ...silent, summary: null }, { ...silent, summary: { model: opus, effort: "low" } }]) {
+    edit(was);
+    expect(change({ do: "summary", ...own })).toEqual({ ...silent, summary: own });
+    expect([new Settings(path).now().summary, new Settings(path).state().summary]).toEqual([own, own]);
+    const s = new Settings(path), before = read();
+    expect(() => s.change(s.state().mark, { do: "summary", model: "gpt-6.3-astra", effort: "high" })).toThrow();
+    expect(read()).toBe(before);
+    expect(change({ do: "summary", model: "" })).toEqual({ ...silent, summary: null });
+    expect([new Settings(path).now().summary, new Settings(path).state().summary]).toEqual([null, null]);
+  }
+});
+
+test("the copies are in Fetch's own folder and go after some days when the file says nothing; a ~ is the home folder, and what is no folder of its own or no number of days is refused", () => {
+  const { copies: _, ...silent } = base(), as = (copies: unknown) => parseSettings(JSON.stringify({ ...silent, copies }), "/h").copies, usual = parseSettings(JSON.stringify(silent)).copies;
+  expect([usual.folder, usual.days > 0]).toEqual(["", true]);
+  expect([as({ folder: "~/shown/" }), as({ folder: "/w/shown", days: 0 }), as({ days: 7 })]).toEqual([{ folder: "/h/shown", days: usual.days }, { folder: "/w/shown", days: 0 }, { folder: "", days: 7 }]);
+  for (const bad of [{ folder: "shown" }, { folder: "./shown" }, { folder: "/" }, { folder: "//" }, { folder: 5 }, { days: -1 }, { days: 1.5 }, { days: "7" }, { folder: "/w/.." }]) expect(() => as(bad), JSON.stringify(bad)).toThrow();
+});
+
+test("the folder for copies and their days are changed on the page one at a time, and what can't be used is refused with the file unchanged", () => {
+  const was = { ...several(), copies: { folder: "~/shown", days: 12, later: "kept" } }, { copies: _, ...silent } = was, now = () => new Settings(path).now().copies;
+  edit(was);
+  expect(change({ do: "copies", folder: " ~/other " })).toEqual({ ...was, copies: { ...was.copies, folder: "~/other" } });
+  expect(now()).toEqual({ folder: join(home, "other"), days: 12 });
+  expect(change({ do: "copies", days: 0 })).toEqual({ ...was, copies: { ...was.copies, folder: "~/other", days: 0 } });
+  const { copies, ...rest } = change({ do: "copies", folder: "" });
+  expect([rest, copies.later, copies.days, now()]).toEqual([silent, "kept", 0, { folder: "", days: 0 }]);
+  // Where the file says nothing of copies yet, only what was named is written.
+  edit(silent);
+  expect(change({ do: "copies", days: 7 })).toEqual({ ...silent, copies: { days: 7 } });
+  edit(silent);
+  expect(change({ do: "copies", folder: "/w/shown" })).toEqual({ ...silent, copies: { folder: "/w/shown" } });
+  for (const bad of [{ folder: "shown" }, { folder: "/" }, { days: -1 }, { days: 1.5 }, { days: "7" }, {}]) {
+    edit(was);
+    const before = read(), s = new Settings(path);
+    expect(() => s.change(s.state().mark, { do: "copies", ...bad }), JSON.stringify(bad)).toThrow();
+    expect(read()).toBe(before);
+  }
+});
+
+test("finished topics are archived after 3 days when the file says nothing; it can be 0 to 365 whole days, changed on the page too, and anything else is refused with the file unchanged", () => {
+  const { archiveDays: _, ...silent } = several(), as = (archiveDays: unknown) => parseSettings(JSON.stringify({ ...silent, archiveDays })).archiveDays;
+  expect([parseSettings(JSON.stringify(silent)).archiveDays, as(0), as(1), as(365)]).toEqual([3, 0, 1, 365]);
+  for (const days of [0, 365]) {
+    edit(silent);
+    expect(change({ do: "archive", days })).toEqual({ ...silent, archiveDays: days });
+    expect([new Settings(path).now().archiveDays, new Settings(path).state().archiveDays]).toEqual([days, days]);
+  }
+  for (const bad of [-1, 366, 1.5, "7", true, [], {}]) {
+    expect(() => as(bad), JSON.stringify(bad)).toThrow();
+    edit(several());
+    const before = read(), s = new Settings(path);
+    expect(() => s.change(s.state().mark, { do: "archive", days: bad }), JSON.stringify(bad)).toThrow();
+    expect(read()).toBe(before);
+  }
+});
+
 test("the usual agent can't be removed and stays the usual one under a new name, also where the file doesn't name it", () => {
   const { default: _, ...unnamed } = several();
   for (const [file, usual] of [[several(), "Plain"], [unnamed, "Quick"]] as const) {
@@ -189,6 +251,112 @@ test("a change made on another version of the file, or one the file could not be
   for (const c of bad) { expect(() => s.change(mark, c), JSON.stringify(c)).toThrow(); expect(read()).toBe(now); }
   s.change(mark, fine);
   expect(read()).not.toBe(now);
+});
+
+test("the agent that plans is one that runs in Claude Code, on the page and in the file, and none means the usual one", () => {
+  const codex = { name: "Other", agent: "codex", model: "gpt-6.3-astra", effort: "high", for: "" }, file = () => ({ ...several(), agents: [...several().agents, codex] }), planner = several().agents.find(a => a.agent === "claude" && a.name !== several().default)!.name;
+  edit(file());
+  const s = new Settings(path), set = (name: unknown) => s.change(s.state().mark, { do: "planner", name });
+  expect([s.now().planner || "", s.state().planner]).toEqual(["", ""]);
+  set(planner);
+  expect([s.now().planner, s.state().planner, JSON.parse(read())]).toEqual([planner, planner, { ...file(), planner }]);
+  const before = read();
+  for (const name of ["Other", "Nobody"]) { expect(() => set(name), name).toThrow(); expect(() => parseSettings(JSON.stringify({ ...file(), planner: name })), name).toThrow(); }
+  // Nor by making it one that runs elsewhere.
+  expect(() => s.change(s.state().mark, { do: "agent", was: planner, ...codex, name: planner })).toThrow();
+  expect(read()).toBe(before);
+  set("");
+  expect([s.now().planner || "", JSON.parse(read())]).toEqual(["", file()]);
+});
+
+test("the agent that plans keeps that under another name, and goes only once another one plans", () => {
+  const { name: planner, ...rest } = several().agents.find(a => a.agent === "claude" && a.name !== several().default)!;
+  edit({ ...several(), planner });
+  const s = new Settings(path), change = (c: Record<string, unknown>) => s.change(s.state().mark, c);
+  change({ do: "agent", was: planner, name: "Thinker", ...rest });
+  expect([s.now().planner, s.now().default]).toEqual(["Thinker", several().default]);
+  const before = read();
+  expect(() => change({ do: "drop-agent", name: "Thinker" })).toThrow(/Thinker/);
+  expect(read()).toBe(before);
+  change({ do: "planner", name: "" });
+  change({ do: "drop-agent", name: "Thinker" });
+  expect(s.now().agents.map(a => a.name)).not.toContain("Thinker");
+});
+
+test("the address for other devices is kept as an https origin however it was typed, and removed by nothing", () => {
+  const at = "https://computer.example.ts.net";
+  for (const [typed, kept] of [[at, at], ["computer.example.ts.net", at], ["  Computer.Example.ts.net/ ", at], [`${at}/enter?code=ABCD#here`, at], ["computer.example.ts.net:8443/", `${at}:8443`], [`${at}:443`, at]] as const) {
+    edit(several());
+    expect([typed, change({ do: "address", address: typed })]).toEqual([typed, { ...several(), address: kept }]);
+    const s = new Settings(path);
+    expect([s.now().address, s.state().address]).toEqual([kept, kept]);
+  }
+  const { address: _, ...without } = several();
+  expect(change({ do: "address", address: "" })).toEqual(without);
+  expect([new Settings(path).now().address, new Settings(path).state().address]).toEqual(["", ""]);
+});
+
+/** What has no name with a dot in it whose last part begins with a letter. */
+const NUMBERS = ["4747", ".", "127.0.0.1", "100.101.102.103:4747", "[fd7a:115c:a1e0::1]", "computer.4net"];
+/** Refused on the page, with the address that was there still in the file. */
+function noAddress(address: unknown) {
+  edit({ ...several(), address: "https://old.example.ts.net" });
+  const s = new Settings(path), before = read();
+  expect(() => s.change(s.state().mark, { do: "address", address }), String(address)).toThrow();
+  expect(read()).toBe(before);
+}
+test("an address without https, without a name with a dot, with a user name or that is none is refused, on the page and in the file", () => {
+  const name = "computer.example.ts.net";
+  for (const a of [`http://${name}`, `HTTP://${name}`, `ftp://${name}`, "localhost", "https://computer", "https://computer:4747", `me@${name}`, `https://me:word@${name}`, "my computer", "https://", "javascript:alert(1)", undefined, 5, ...NUMBERS]) noAddress(a);
+  for (const a of [`http://${name}`, name, `https://${name}/enter`, `https://${name}?x`, `https://me@${name}`, "https://computer", "my computer", 5, ...NUMBERS.map(a => `https://${a}`)]) expect(() => parseSettings(JSON.stringify({ ...base(), address: a })), String(a)).toThrow();
+});
+
+/** Git takes these for an option, for a program to start, or for more than one word. */
+const NO_REMOTE = ["-", "-u", "--upload-pack=touch gone", "--upload-pack=x", "two words", "a\tb", "a\nb", "a\0b", "a\x1b[2Jb", "a\x7fb", "a\u00a0b", "ext::sh -c x", "ext::x", "EXT::x", "fd::17", "http::https://example.org/x", "my-own.2+x::y", "::x", "x".repeat(301)];
+const REMOTES = ["origin", "computer.local:work/fetch", "me@10.0.0.2:fetch", "ssh://me@host/~/fetch", "ssh://me@[fe80::1]:22/~/fetch", "/w/fetch", "https://example.org/fetch.git", "x".repeat(300)];
+
+test("new versions come from nowhere when the file says nothing; a remote's name or address is kept as it was typed, and removed by nothing", () => {
+  const { updatesFrom: _, ...without } = several();
+  edit(without);
+  expect([new Settings(path).now().updatesFrom, new Settings(path).state().updatesFrom]).toEqual(["", ""]);
+  for (const from of REMOTES) {
+    expect([from, change({ do: "updates", from: `  ${from}\n` })]).toEqual([from, { ...without, updatesFrom: from }]);
+    const s = new Settings(path);
+    expect([s.now().updatesFrom, s.state().updatesFrom]).toEqual([from, from]);
+  }
+  expect(change({ do: "updates", from: " " })).toEqual(without);
+  expect(read()).not.toContain("updatesFrom");
+  expect([new Settings(path).now().updatesFrom, new Settings(path).state().updatesFrom]).toEqual(["", ""]);
+});
+
+test("a copy named with ~/ is one in the home folder; the file and the page keep it as written, and a ~ on another computer is left to that one", () => {
+  edit(several());
+  for (const [from, at] of [["~/work/fetch", join(home, "work/fetch")], ["computer.local:~/fetch", "computer.local:~/fetch"], ["ssh://me@host/~/fetch", "ssh://me@host/~/fetch"]] as const) {
+    expect(change({ do: "updates", from }).updatesFrom).toBe(from);
+    const s = new Settings(path);
+    expect([s.now().updatesFrom, s.state().updatesFrom]).toEqual([at, from]);
+  }
+});
+
+test("what is no remote, an option for git or a program to start is refused, on the page and in the file, which stays as it is", () => {
+  const good = { ...several(), updatesFrom: "origin" };
+  edit(good);
+  const s = new Settings(path);
+  for (const from of [...NO_REMOTE, undefined, null, 5, true, ["origin"], { name: "origin" }]) {
+    edit(good);
+    const was = read();
+    expect(() => s.change(s.state().mark, { do: "updates", from }), String(from)).toThrow();
+    expect(read()).toBe(was);
+  }
+  for (const from of [...NO_REMOTE, " ", " origin", "origin\n", null, 5, true, ["origin"], { name: "origin" }]) {
+    const about = JSON.stringify(from);
+    edit({ ...good, updatesFrom: from });
+    const text = read();
+    expect([about, s.now().updatesFrom, s.error]).toEqual([about, "origin", expect.stringContaining("updatesFrom")]);
+    expect([about, s.state().broken]).toEqual([about, expect.stringContaining("updatesFrom")]);
+    expect(() => new Settings(path), about).toThrow("updatesFrom");
+    expect(read()).toBe(text);
+  }
 });
 
 test("a broken file is shown with its reason and no change goes into it", () => {

@@ -1,5 +1,5 @@
 import { afterEach, expect, setSystemTime, test } from "bun:test";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Store } from "../store/store";
@@ -262,6 +262,95 @@ test("a session that can't be picked up, or doesn't come up, fails with the reas
   expect(store.delivery(empty)!.state).toBe("failed");
 });
 
+// ---- a program that reports, and web chats: neither hears anything ----
+
+/** Something that only files reports files one on this topic now. Gives the report. */
+function files({ store, time, topic }: ReturnType<typeof setup>, provider = "program", on = topic) {
+  time.t++;
+  const r = store.report(store.seen({ provider, session: `Backup@${on}`, topic: on, name: "Backup" }).id, { text: "The disk is full." });
+  if (!r.ok) throw Error(r.why);
+  time.t++;
+  return r.id;
+}
+const reply = (w: ReturnType<typeof setup>, report: string, words: string) => { const r = w.store.respond(report, { words }); if (!r.ok) throw Error(r.why); w.time.t++; return r.delivery; };
+
+for (const how of ["awake", "asleep", "closed"]) test(`a reply on a program's report, and other words to its topic, go to the topic's agent, which is ${how}, though the program was heard of last`, async () => {
+  const w = setup(), { corgi, agents, store, topic, join, time, transcript } = w, a = join("a");
+  transcript("a", says("done"));
+  corgi.panes = how === "closed" ? [] : [pane(1, "a", { asleep: how === "asleep" })];
+  const ids = [reply(w, files(w), "Clean it up."), store.send({ topic, text: "And tell me." })];
+  await agents.deliver();
+  await time.pass(3000);
+  corgi.panes = [pane(1, "a")];
+  await time.pass(30_000);
+  expect(corgi.of("message").map(c => [c.args[1], ["Clean it up.", "And tell me."].filter(x => c.stdin!.includes(x))])).toEqual([[a, ["Clean it up."]], [a, ["And tell me."]]]);
+  expect(ids.map(id => store.delivery(id)!.state)).toEqual(["sent", "sent"]);
+  expect(corgi.of("tab new").map(c => /'--resume' '([^']+)'/.exec(c.args.at(-1)!)?.[1])).toEqual(how === "closed" ? ["a"] : []);
+});
+
+test("on a topic that has only a program, a reply on its report and other words end with the reason that no agent has worked there, and no session is opened", async () => {
+  const w = setup(), { corgi, agents, store, topic, time } = w, ids = [store.send({ topic, text: "Anybody?" }), reply(w, files(w), "Clean it up.")];
+  await agents.deliver();
+  await time.pass(60_000);
+  expect(ids.map(id => { const { state, why } = store.delivery(id)!; return [state, why]; })).toEqual(Array(2).fill(["failed", expect.stringContaining("no agent has worked on this topic")]));
+  expect(corgi.calls.filter(c => c.args[0] !== "list")).toEqual([]);
+});
+
+test("a reply on a web chat's report opens nothing and fails, and its topic is not said to be archived", async () => {
+  const w = setup(), { corgi, agents, store } = w, id = reply(w, files(w, "web"), "Go on.");
+  await agents.deliver();
+  expect(store.delivery(id)!.state).toBe("failed");
+  expect(corgi.of("tab")).toEqual([]);
+  expect(store.delivery(id)!.why).not.toContain("archived");
+});
+
+// ---- an archived topic ----
+
+const resumed = (c: FakeCorgi) => c.of("tab new").map(c => /'--resume' '([^']+)'/.exec(c.args.at(-1)!)?.[1]);
+test("words for an agent whose topic was archived don't pick its session up: they fail, or go to whoever is on the topic now; with its tab still there, or brought back, it gets them itself", async () => {
+  const { corgi, agents, store, topic, join, time, sent, transcript } = setup();
+  const a = join("a"), words = async (text: string) => { time.t++; const id = store.send({ topic, agent: a, text }); await agents.deliver(); return store.delivery(id)!; };
+  for (const s of ["a", "b"]) transcript(s, says("done"));
+  corgi.panes = [pane(1, "a")];
+  store.setTopic(topic, "you", { closed: true });
+  store.retire(topic);
+  expect(await words("its tab is there")).toMatchObject({ state: "sent", agent: a });
+  corgi.panes = [];
+  expect(await words("nobody is there")).toMatchObject({ state: "failed" });
+  time.t++; join("b");
+  corgi.panes = [pane(2, "b")];
+  expect(await words("another is there")).toMatchObject({ state: "sent", agent: "claude:b" });
+  expect([sent().map(s => s[0]), resumed(corgi)]).toEqual([[a, "claude:b"], []]);
+  // The other one was never archived, so it is picked up as any agent is.
+  corgi.panes = [];
+  expect(await words("the other one's tab is closed")).toMatchObject({ state: "waiting" });
+  expect(resumed(corgi)).toEqual(["b"]);
+  corgi.panes = [pane(3, "b")];
+  await time.pass(20_000);
+  corgi.panes = [];
+  store.recall([a]);
+  expect(await words("it was brought back")).toMatchObject({ state: "waiting" });
+  expect(resumed(corgi)).toEqual(["b", "a"]);
+});
+
+test("words for the old agent of an archived topic wait for the new one that is starting there, and reach it", async () => {
+  const { corgi, agents, store, topic, join, time, sent, transcript, dir } = setup(), a = join("a");
+  transcript("a", says("done"));
+  store.retire(topic);
+  corgi.answer = args => { if (args[0] !== "tab") return undefined; rmSync(/'launch' '([^']+)'/.exec(args.at(-1)!)![1]!); return ok(); };
+  expect(agents.starting(topic)).toBe(false);
+  expect(await agents.start({ topic, prompt: "go", folder: dir, runner: "Deep" })).toMatchObject({ ok: true });
+  expect(agents.starting(topic)).toBe(true);
+  const ids = [store.send({ topic, agent: a, text: "1" }), (time.t++, store.send({ topic, text: "2" }))];
+  await agents.deliver();
+  await time.pass(5000);
+  expect([ids.map(id => store.delivery(id)!.state), sent()]).toEqual([["waiting", "waiting"], []]);
+  join("new");
+  corgi.panes = [pane(8, "new")];
+  await time.pass(60_000);
+  expect([sent(), corgi.of("tab new").length]).toEqual([[["claude:new", "1"], ["claude:new", "2"]], 1]);
+});
+
 // ---- starting ----
 
 test("a start writes the message to a private file and hands the tab its name", async () => {
@@ -289,9 +378,11 @@ test("a tab that never comes up is said so, and can't start anything later", asy
   expect((await agents.start({ topic, prompt: "go", folder: dir, runner: "None" })).ok).toBe(false);
 });
 
-test("fetch launch hands over any message intact, and notes the topic", async () => {
+test("fetch launch hands over any message intact, and notes the topic, its program and what it is to do", async () => {
   const { dir } = setup();
   const db = join(dir, "f.db"), store = new Store(db), topic = store.makeTopic({ title: "Lake" }).id, bin = join(dir, "bin");
+  const link = join(dir, "link");
+  symlinkSync(dir, link);
   mkdirSync(bin);
   writeFileSync(join(bin, "corgi"), `#!/bin/sh\nprintf '%s\\0' "$FETCH_TOPIC" "$@" > "${dir}/out"\n`);
   chmodSync(join(bin, "corgi"), 0o755);
@@ -299,14 +390,204 @@ test("fetch launch hands over any message intact, and notes the topic", async ()
   const prompts = ["--help 'me' \"now\"\n$(date) `x` \\ é", "x".repeat(100_000) + "\n'end'"];
   for (const [i, prompt] of prompts.entries()) {
     const file = join(dir, "l.json");
-    writeFileSync(file, JSON.stringify({ db, topic, provider: "claude", args: ["--model", "m"], prompt } satisfies Launch));
-    const p = Bun.spawn(["bun", "-e", `const { launch } = await import(${JSON.stringify(resolve(import.meta.dir, "../launch.ts"))}); launch(${JSON.stringify(file)}, process.env)`], { env, stderr: "pipe" });
+    writeFileSync(file, JSON.stringify({ db, topic, provider: "claude", args: ["--model", "m"], prompt, folder: link, line: "line" } satisfies Launch));
+    const p = Bun.spawn(["bun", "-e", `const { launch } = await import(${JSON.stringify(resolve(import.meta.dir, "../launch.ts"))}); launch(${JSON.stringify(file)}, process.env)`], { env, cwd: link, stderr: "pipe" });
     expect([await p.exited, await new Response(p.stderr).text()]).toEqual([0, ""]);
     expect(readFileSync(join(dir, "out"), "utf8").split("\0").slice(0, -1)).toEqual([topic, "agent", "claude", "--model", "m", ...(i ? [] : ["--"]), prompt]);
     expect(existsSync(file)).toBe(false);
+    // The agent has taken the program's place, so its number is the agent's. The folder is the one without links, which Claude Code asks about.
+    const [note, ...more] = store.launches();
+    expect([more, note!.pane, note!.pid]).toEqual([[], 7, p.pid]);
+    expect(JSON.parse(note!.what)).toMatchObject({ topic, provider: "claude", args: ["--model", "m"], prompt, folder: realpathSync(dir), line: "line" });
   }
   expect(store.seen({ provider: "claude", session: "new", pane: 7 }).topic).toBe(topic);
   store.close();
+});
+
+// ---- new agents that have not shown up ----
+
+/** A number no program has any more. */
+const ended = Bun.spawnSync(["true"]).pid;
+/** Claude Code's question about a folder, as a tab shows it. */
+const asking = (path: string, marked: "yes" | "no" | "none" = "no") => `\n Trust this folder?\n\n ${path}\n\n Files here can run code without asking. Learn more\n\n ${marked === "no" ? "❯" : " "} No, exit\n ${marked === "yes" ? "❯" : " "} Yes, I trust this folder\n\n enter to confirm · esc to cancel\n`;
+const SESSION = "\n✻ Welcome back!\n\n────────\n❯ \n────────\n  ? for shortcuts\n";
+/** With tabs that take up what they are to start, in panes from 7 on, and then show what `screens` says of them. */
+function starting() {
+  const s = setup(), { corgi, store } = s, screens: Record<number, string> = {}, files: Launch[] = [];
+  let next = 7;
+  corgi.answer = args => {
+    const [, what, at] = args, id = Number(at);
+    if (args[0] === "tab") {
+      const file = /'launch' '([^']+)'/.exec(args.at(-1)!)![1]!, l = JSON.parse(readFileSync(file, "utf8")) as Launch;
+      rmSync(file);
+      files.push(l);
+      store.launched(next, l.topic, l.part, { pid: process.pid, what: JSON.stringify(l) });
+      corgi.panes.push(pane(next, ""));
+      screens[next++] ??= asking(l.folder);
+      return ok();
+    }
+    if (args[0] !== "pane") return undefined;
+    if (!corgi.panes.some(p => p.id === id)) return bad("NoPane");
+    if (what === "read") return ok(JSON.stringify({ ok: true, result: { text: screens[id] ?? "" } }));
+    if (what === "close") corgi.panes = corgi.panes.filter(p => p.id !== id);
+    return ok();
+  };
+  const begin = async (more: object = {}) => { expect(await s.agents.start({ topic: s.topic, prompt: "Count the boats.", folder: s.dir, runner: "Deep", ...more })).toMatchObject({ ok: true }); };
+  /** The keys that went to tabs, in order. */
+  const keys = () => corgi.of("pane keys").map(c => c.args.slice(2).join(" "));
+  /** Does something that waits on the clock, five simulated minutes at most. */
+  const over = async <T>(work: Promise<T>): Promise<T> => { let done = false; void work.finally(() => { done = true; }); for (let i = 0; i < 300 && !done; i++) await s.time.pass(1000); if (!done) throw Error("not over after five minutes"); return work; };
+  /** An agent comes up in a pane, and Corgi's feed tells of it. */
+  const up = (id: number, session: string) => { Object.assign(corgi.panes.find(p => p.id === id)!, { session, title: session }); screens[id] = SESSION; corgi.show(); };
+  return { ...s, screens, files, begin, keys, over, up };
+}
+
+for (const [first, wants] of [["no", ["7 down", "7 enter"]], ["yes", ["7 enter"]]] as const) test(`a yes is given in the tab: with the ${first} marked at first by ${wants.join(", then ")}`, async () => {
+  const s = starting(), answer = s.corgi.answer;
+  await s.begin();
+  s.screens[7] = asking(s.dir, first);
+  s.corgi.answer = args => { if (args[1] === "keys") s.screens[7] = args[3] === "down" ? asking(s.dir, "yes") : SESSION; return answer(args); };
+  expect(await s.over(s.agents.trust(7, s.dir, true))).toEqual({ ok: true });
+  expect(s.keys()).toEqual([...wants]);
+});
+
+test("whatever a tab shows from one look to the next, Enter goes to it only right after a look that saw the yes to exactly that folder marked; without one a reason comes back", async () => {
+  const s = starting(), answer = s.corgi.answer, { dir } = s;
+  await s.begin();
+  const shows: Record<string, string | null> = { yes: asking(dir, "yes"), no: asking(dir), unmarked: asking(dir, "none"), "above, yes": asking(resolve(dir, ".."), "yes"), "elsewhere, yes": asking("/srv/pier", "yes"), "other question": "\n Delete this folder?\n\n " + dir + "\n\n   No\n ❯ Yes\n\n enter to confirm\n", session: SESSION, "can't be read": null };
+  const names = Object.keys(shows), wrong: unknown[] = [];
+  let entered = 0;
+  for (const a of names) for (const b of names) for (const c of names) {
+    const looks = [a, b, c], did: string[] = [];
+    let n = 0;
+    s.corgi.answer = args => {
+      if (args[1] === "keys") { did.push(args.slice(3).join(" ")); return ok(); }
+      if (args[1] !== "read") return answer(args);
+      const now = looks[Math.min(n++, 2)]!;
+      did.push(`saw ${now}`);
+      return shows[now] === null ? bad("NoPane") : ok(JSON.stringify({ ok: true, result: { text: shows[now] } }));
+    };
+    const r = await s.over(s.agents.trust(7, dir, true)), enters = did.flatMap((d, i) => (d === "enter" ? [did[i - 1]] : []));
+    entered += enters.length;
+    if (enters.some(before => before !== "saw yes") || (r.ok ? !enters.length : !r.why)) wrong.push({ looks, did, r });
+  }
+  expect(wrong).toEqual([]);
+  expect(entered).toBeGreaterThan(0);
+}, 20_000);
+
+test("a mark that never moves gets no Enter, and the keys come to an end with a reason", async () => {
+  const s = starting();
+  await s.begin();
+  expect(await s.over(s.agents.trust(7, s.dir, true))).toEqual({ ok: false, why: expect.stringMatching(/\w+ \w+/) });
+  expect(s.keys()).not.toContain("7 enter");
+  expect(s.keys().length).toBeLessThan(30);
+});
+
+for (const [what, change] of [
+  ["whose program ended, though the question still stands there", s => s.store.launched(7, s.topic, undefined, { pid: ended, what: JSON.stringify(s.files[0]) })],
+  ["that was closed", s => { s.corgi.panes = []; }],
+  ["whose number a session has now that Fetch didn't start", s => { s.store.unlaunch(7); s.corgi.panes = [pane(7, "other")]; }],
+  ["that asks about another folder now", s => { s.screens[7] = asking("/srv/pier", "yes"); }],
+] as [string, (s: ReturnType<typeof starting>) => void][]) test(`no key at all goes to a tab ${what}`, async () => {
+  const s = starting();
+  await s.begin();
+  s.screens[7] = asking(s.dir, "yes");
+  change(s);
+  expect(await s.over(s.agents.trust(7, s.dir, true))).toEqual({ ok: false, why: expect.stringMatching(/\w+ \w+/) });
+  expect(s.keys()).toEqual([]);
+});
+
+test("a no closes the tab and presses nothing, and leaves a tab alone in which another program runs by now", async () => {
+  for (const runs of [true, false]) {
+    const s = starting();
+    await s.begin();
+    if (!runs) s.store.launched(7, s.topic, undefined, { pid: ended, what: JSON.stringify(s.files[0]) });
+    const r = await s.over(s.agents.trust(7, s.dir, false));
+    expect([s.corgi.of("pane close").map(c => c.args), s.keys()]).toEqual([runs ? [["pane", "close", "7"]] : [], []]);
+    if (runs) expect([r, s.agents.starting(s.topic), s.store.launches()]).toEqual([{ ok: true }, false, []]);
+  }
+});
+
+test("arrivals tells of each tab without its agent what holds it up, and of none whose session is there: that one is soon seen though the feed showed no change", async () => {
+  const s = starting(), { store, corgi, agents } = s, topics = Array.from({ length: 5 }, (_, i) => store.makeTopic({ title: `Boat ${i}` }).id), sub = join(s.dir, "north");
+  mkdirSync(sub);
+  for (const [i, topic] of topics.entries()) await s.begin({ topic, line: `line ${i}`, ...(i === 0 && { folder: sub }) });
+  s.screens[7] = asking(s.dir);
+  s.screens[8] = "\nInstalling the update\n\n  40 of 90 files\n";
+  store.launched(9, topics[2]!, undefined, { pid: ended, what: JSON.stringify(s.files[2]) });
+  corgi.panes = corgi.panes.filter(p => p.id !== 10);
+  corgi.show();
+  await s.time.pass(3000);
+  corgi.panes.find(p => p.id === 11)!.session = "new";
+  const r = await agents.arrivals();
+  if (!r.ok) throw Error(r.why);
+  expect(r.all.map(a => [a.pane, a.topic, a.state, a.asks, a.line])).toEqual([[7, topics[0]!, "asks", s.dir, "line 0"], [8, topics[1]!, "coming", "", "line 1"], [9, topics[2]!, "gone", "", "line 2"], [10, topics[3]!, "gone", "", "line 3"]]);
+  expect(r.all[1]!.shows).toMatch(/Installing the update\n+.*40 of 90 files/);
+  await s.time.pass(5000);
+  expect(store.agent("claude:new")?.topic).toBe(topics[4]!);
+});
+
+test("with nobody on the way arrivals asks Corgi nothing, and with Corgi away it says so and calls nobody gone", async () => {
+  const s = starting();
+  expect([await s.agents.arrivals(), s.corgi.calls]).toEqual([{ ok: true, all: [] }, []]);
+  await s.begin();
+  s.corgi.answer = () => ({ code: 2, out: "", err: '{"ok":false,"err":"connect ENOENT /x.sock"}' });
+  expect(await s.agents.arrivals()).toEqual({ ok: false, why: expect.stringContaining("Corgi is not running") });
+  expect(s.store.launches()).toHaveLength(1);
+});
+
+test("a tab that waits for hours is still on its way, and the agent that comes up in it at last is on its topic, with its part if it had one", async () => {
+  const s = starting(), { agents, store, topic, time } = s;
+  await s.begin();
+  await s.begin({ part: { subject: "the birds", began: "line" } });
+  for (let i = 0; i < 30; i++) { await time.pass(6 * 60_000); expect(agents.starting(topic)).toBe(true); }
+  s.up(7, "first"); s.up(8, "second");
+  await time.pass(5000);
+  expect(["claude:first", "claude:second"].map(id => { const a = store.agent(id); return [a?.topic, a?.subject, a?.began]; })).toEqual([[topic, "", ""], [topic, "the birds", "line"]]);
+  expect(agents.starting(topic)).toBe(false);
+});
+
+for (const minutes of [5, 180]) test(`words to a topic whose tab waited ${minutes} minutes for the user reach the agent that comes up in it`, async () => {
+  const s = starting(), { agents, store, topic, time } = s;
+  await s.begin();
+  const id = store.send({ topic, text: "and the ducks" });
+  await agents.deliver();
+  await time.pass(minutes * 60_000);
+  expect(store.delivery(id)).toMatchObject({ state: "waiting" });
+  s.up(7, "first");
+  await time.pass(2 * 60_000);
+  expect(s.sent()).toEqual([["claude:first", "and the ducks"]]);
+});
+
+test("words don't wait for good on a tab whose program ended", async () => {
+  const s = starting(), { agents, store, topic, time } = s;
+  await s.begin();
+  store.launched(7, topic, undefined, { pid: ended, what: JSON.stringify(s.files[0]) });
+  const id = store.send({ topic, text: "and the ducks" });
+  await agents.deliver();
+  await time.pass(5 * 60_000);
+  expect([store.delivery(id)!.state, agents.starting(topic), s.sent()]).toEqual(["failed", false, []]);
+});
+
+test("once the user left a tab to itself, its topic has nobody on the way, also right after the start, so words to it can start a new agent", async () => {
+  const s = starting();
+  await s.begin();
+  s.store.noteLaunch(7, { told: "left" });
+  expect(s.agents.starting(s.topic)).toBe(false);
+});
+
+for (const [how, pid] of [["is still open", process.pid], ["is another program's by now", ended]] as const) test(`starting again when the old tab ${how}: ${pid === ended ? "it is left alone" : "it is closed"}, and a new one gets the same message, flags, folder and line`, async () => {
+  const s = starting();
+  await s.begin({ line: "line" });
+  const [old] = s.files;
+  s.store.launched(7, s.topic, undefined, { pid, what: JSON.stringify(old) });
+  expect(await s.over(s.agents.startAgain(7))).toEqual({ ok: true });
+  expect(s.corgi.of("pane close").map(c => c.args[2])).toEqual(pid === ended ? [] : ["7"]);
+  const { topic, provider, args, prompt, folder, line } = s.files[1]!;
+  expect(s.files).toHaveLength(2);
+  expect({ topic, provider, args, prompt, folder, line }).toEqual({ topic: s.topic, provider: "claude", args: ["--model", "claude-opus-5-6", "--effort", "high"], prompt: "Count the boats.", folder: s.dir, line: "line" });
+  expect(s.corgi.of("tab new").map(c => c.args[c.args.indexOf("--cwd") + 1])).toEqual([s.dir, s.dir]);
+  expect([s.store.launches().map(l => l.pane), s.agents.starting(s.topic)]).toEqual([[8], true]);
 });
 
 // ---- stopping, going there, last words ----
@@ -347,6 +628,20 @@ test("go takes the viewer used last that has a window here, and believes hyprctl
   lua = "error: no";
   expect((await agents.go("claude:a")).ok).toBe(false);
   expect((await agents.go("claude:gone")).ok).toBe(false);
+});
+
+test("from afar, go takes the Corgi on another computer that was used last and moves no window here; without one it is refused in words", async () => {
+  const asked: string[] = [];
+  const { corgi, agents } = setup({ env: { HOME: "/nowhere", HYPRLAND_INSTANCE_SIGNATURE: "x" }, parentOf: () => 0,
+    hyprctl: async args => { asked.push(args[0]!); return args[0] === "clients" ? JSON.stringify([{ address: "0xaa", pid: 100, focusHistoryID: 1 }]) : "ok"; } });
+  corgi.panes = [pane(6, "a")];
+  corgi.viewers = [{ id: 1, pid: 100, active: 9 }, { id: 2, pid: 0, active: 3 }, { id: 3, pid: 0, active: 7 }, { id: 4, pid: 0, active: 5 }];
+  expect(await agents.go("claude:a", true)).toEqual({ ok: true });
+  expect(corgi.of("focus").map(c => c.args)).toEqual([["focus", "6", "--viewer", "3"]]);
+  corgi.viewers = [{ id: 1, pid: 100, active: 9 }];
+  expect(await agents.go("claude:a", true)).toEqual({ ok: false, why: expect.stringMatching(/\w+ \w+/) });
+  expect(corgi.of("focus")).toHaveLength(1);
+  expect(asked).not.toContain("dispatch");
 });
 
 test("last words come from the end of a large transcript, past long lines and what isn't the agent's own", async () => {

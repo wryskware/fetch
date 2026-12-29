@@ -5,7 +5,7 @@ import { basename, extname } from "node:path";
 
 /** Played or shown where it stands: video, audio, picture. Opened in a tab of its own: page. Only handed over: other. */
 export type Kind = "video" | "audio" | "picture" | "page" | "other";
-export interface Shown { id: string; name: string; kind: Kind; size: number; gone?: true }
+export interface Shown { id: string; name: string; kind: Kind; size: number; gone?: true; /** Why, for one that Fetch had a copy of. */ why?: "expired" | "away" }
 
 const TYPES: Record<string, [Kind, string]> = {
   // A film from a phone or a Mac is mostly the same inside as an mp4, and is refused only for its name.
@@ -37,6 +37,14 @@ export function namedFiles(text: string, most = 40): Map<string, string> {
     if (path) found.set(words!, path);
   }
   return found;
+}
+
+/** The pictures, films and sounds a text shows, by naming them as `code` or as a markdown picture, each once. An agent that is talked to has no other way to show one. */
+export function shownBy(text: string): string[] {
+  // A picture written inside code is an example of how to write one.
+  const drawn = [...text.slice(0, 100_000).replace(/^[ \t]*(`{3,}|~{3,})[^\n]*\n(?:(?![ \t]*\1)[^\n]*(?:\n|$))*/gm, "\n").replace(/(?<!`)(`+)(?!`)[^]{0,1000}?(?<!`)\1(?!`)/g, " ").matchAll(/!\[[^\]\n]*\]\(\s*(?:<(~?\/[^>\n]+)>|(~?\/[^\s)]+))[^)\n]*\)/g)].map(m => (m[1] ?? m[2])!);
+  const all = [...namedFiles(text).values(), ...namedFiles(drawn.map(p => `\`${p}\``).join(" ")).values()];
+  return [...new Set(all)].filter(p => ["picture", "video", "audio"].includes(typeOf(p)[0]));
 }
 
 /** An agent's page may run its scripts, but in a world of its own: it can't act as Fetch's page, and reaches nothing outside itself. */

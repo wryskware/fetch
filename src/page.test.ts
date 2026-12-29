@@ -3,6 +3,8 @@
 import { afterEach, expect, test } from "bun:test";
 import { gist } from "./page";
 import { cleanUp, DAY, HOUR, MIN, rig } from "./testing/page-rig";
+// @ts-expect-error the page's own script has no types
+import { fold, idsOf } from "../web/fold.js";
 
 afterEach(cleanUp);
 type Rig = ReturnType<typeof rig>;
@@ -106,6 +108,22 @@ test("the main chat has what was said and settled there and the first line of a 
   expect(ids(r.page.lines(site.id).entries)).toEqual([other]);
 });
 
+test("a reply to a report stands in the chat it was written in and in its topic's, with the first line of that report", () => {
+  const r = rig(), lake = r.topic("Lake survey"), site = r.topic("Site rebuild"), reply = (words: string, chat: string) => {
+    r.clock.now += 1000;
+    const id = ok(r.store.report(lake.agent, { text: "## **Mapped** the shore\n\nThe south is next." })).id;
+    r.clock.now += 1000;
+    r.fetch.respond(id, { words, chat });
+  };
+  reply("from the main one", "");
+  reply("from the lake's", lake.id);
+  const replied = (chat: string) => (r.page.lines(chat).entries as Line[]).filter(l => l.how === "replied");
+  const [main, inside] = ["from the main one", "from the lake's"].map(answer => ({ who: "settled", question: "Mapped the shore", answer, topic: lake.id }));
+  expect(replied("")).toMatchObject([main!]);
+  expect(replied(lake.id)).toMatchObject([main!, inside!]);
+  expect([replied("").length, replied(site.id)]).toEqual([1, []]);
+});
+
 test("the first line of a report is the first with words in it, cut between words", () => {
   expect(gist("\n\n- **Done:** `sea.ts` is in\nmore")).toBe("Done: sea.ts is in");
   expect(gist("one two three four", 10)).toBe("one two…");
@@ -156,6 +174,12 @@ test("a question shows its newest form's choices and pictures, and none of an ea
   expect(q!.pictures.map(p => p.name)).toEqual(["new.png"]);
 });
 
+test("a question of Fetch's own says so, and an agent's doesn't", () => {
+  const r = rig(), lake = r.topic("Lake survey"), options = [{ label: "A", line: "yes" }, { label: "B", line: "no" }];
+  const theirs = ok(r.store.ask(lake.agent, { kind: "approval", text: "Drain it?", options, pick: { label: "B", why: "ducks" } })).id, own = r.store.askOwn(lake.id, { kind: "approval", text: "Trust this folder?", options });
+  expect(Object.fromEntries(r.page.kept().queue.map(q => [q.id, (q as Line).own]))).toEqual({ [theirs]: undefined, [own]: true });
+});
+
 test("a question that follows another shows that exchange, then what was said on it", () => {
   const r = rig(), lake = r.topic("Lake survey"), first = ok(r.store.ask(lake.agent, { kind: "look", text: "Which blue?" })).id;
   ok(r.store.reply(first, lake.agent, { text: "Both are ready." }));
@@ -171,16 +195,79 @@ test("a question that follows another shows that exchange, then what was said on
   expect(said).toHaveLength(4);
 });
 
-test("open questions come in the order they are brought; one that is put off is marked and comes last until it is brought back", () => {
+test("open questions come in the order they are brought; a snoozed one has its end and comes last until it is brought back, and only one that time brought back says so", () => {
   const r = rig(), lake = r.topic("Lake survey"), ask = (text: string, more = {}) => { r.clock.now += 1000; return ok(r.store.ask(lake.agent, { kind: "look", text, ...more })).id; };
-  const [a, b, urgent, done] = [ask("a"), ask("b"), ask("now!", { urgent: true }), ask("settled")];
+  const [a, b, urgent, done] = [ask("a"), ask("b"), ask("now!", { urgent: true }), ask("settled")], until = r.clock.now + HOUR;
   ok(r.store.closeQuestion(done!));
-  const seen = () => r.page.kept().queue.map(q => [q.id, q.later]);
-  expect(seen()).toEqual([[urgent, false], [a, false], [b, false]]);
-  r.fetch.putOff(a!);
-  expect(seen()).toEqual([[urgent, false], [b, false], [a, true]]);
-  r.fetch.bringBack();
-  expect(seen()).toEqual([[urgent, false], [a, false], [b, false]]);
+  const seen = () => r.page.kept().queue.map(q => [q.id, q.later, !!q.back]);
+  const all = [[urgent, 0, false], [a, 0, false], [b, 0, false]];
+  expect(seen()).toEqual(all);
+  r.fetch.snooze(a!, until);
+  expect(seen()).toEqual([[urgent, 0, false], [b, 0, false], [a, until, false]]);
+  r.fetch.unsnooze(a!);
+  expect(seen()).toEqual(all);
+  r.fetch.snooze(a!, until);
+  r.clock.now = until;
+  r.open(); // the start looks for those whose time is up
+  expect(seen()).toEqual([[urgent, 0, false], [a, 0, true], [b, 0, false]]);
+  r.fetch.snooze(a!, until + HOUR);
+  expect(seen().at(-1)).toEqual([a, until + HOUR, false]);
+});
+
+test("a report is a card until it is read, in the order they are brought; a snoozed one has its end, and only one that time brought back says so", () => {
+  const r = rig(), lake = r.topic("Lake survey"), report = (text: string, more = {}) => { r.clock.now += 1000; return ok(r.store.report(lake.agent, { text, ...more })).id; };
+  const [a, b, urgent] = [report("a"), report("b"), report("now!", { urgent: true })], until = r.clock.now + HOUR;
+  const seen = () => (r.page.kept().reports as Line[]).map(m => [m.id, m.topic, m.text, !!m.urgent, m.later, !!m.back]), card = (id: string, text: string, later = 0, back = false) => [id, lake.id, text, id === urgent, later, back];
+  expect(seen()).toEqual([card(urgent, "now!"), card(a, "a"), card(b, "b")]);
+  r.fetch.snooze(a, until);
+  expect(seen()).toContainEqual(card(a, "a", until));
+  r.clock.now = until;
+  r.store.keep("cardsFrom", 0); // a Fetch that had cards before
+  r.open(); // the start looks for those whose time is up
+  expect(seen()).toEqual([card(urgent, "now!"), card(a, "a", 0, true), card(b, "b")]);
+  r.fetch.read([urgent, b]);
+  expect(seen()).toEqual([card(a, "a", 0, true)]);
+});
+
+test("each report says whose it is, so that one agent's on one topic are one card; there, news on an earlier report's card doesn't tell that report again", () => {
+  const r = rig(), lake = r.topic("Lake survey"), site = r.topic("Site rebuild"), second = r.agents.add("second", lake.id);
+  const report = (agent: string, text: string, more = {}) => { r.clock.now += 1000; return ok(r.store.report(agent, { text, ...more })).id; };
+  const a = report(lake.agent, "Mapped the shore."), other = report(second, "Counted."), away = report(site.agent, "Built."), b = report(lake.agent, "And the south.", { card: a });
+  const given = r.page.kept().reports as Line[], [card, ...more] = fold(given) as Line[];
+  expect(given.map(m => [m.id, m.agent, m.topic])).toEqual([[a, lake.agent, lake.id], [other, second, lake.id], [away, site.agent, site.id], [b, lake.agent, lake.id]]);
+  expect([idsOf(card), ...more.map(idsOf)]).toEqual([[b, a], [other], [away]]);
+  expect(card!.said).toEqual([]);
+  r.fetch.read([a]); // by itself it still tells what it goes on from
+  expect(r.page.kept().reports.find(m => m.id === b)!.said).toMatchObject([{ from: "agent", text: "Mapped the shore." }]);
+});
+
+test("with more unread reports than the page gets at a time, an agent's on a topic come all or not at all, the longest waiting first, and the rest as those are read", () => {
+  const r = rig(), topics = span(1, 200).map(i => r.topic(`Topic ${i}`)), report = (agent: string) => { r.clock.now += 1000; return ok(r.store.report(agent, { text: "News." })).id; };
+  const mine = new Map(topics.map(t => [t.id, [report(t.agent), report(t.agent)]]));
+  for (const t of topics) mine.get(t.id)!.push(report(t.agent)); // the last of each comes after all others
+  const came: string[] = [];
+  let times = 0;
+  for (let given = r.page.kept().reports; given.length; given = r.page.kept().reports) {
+    if (++times > topics.length) throw Error("reading them does not come to an end");
+    const here = [...new Set(given.map(m => m.topic))];
+    expect(ids(given).sort()).toEqual(here.flatMap(t => mine.get(t)!).sort());
+    came.push(...here);
+    r.fetch.read(ids(given));
+  }
+  expect(times).toBeGreaterThan(1); // it does get them in parts
+  expect(came).toEqual(topics.map(t => t.id));
+});
+
+test("a program's report is an unread card under its name like an agent's, and its topic isn't shown as one with an agent", () => {
+  const r = rig(), lake = r.topic("Lake survey"), only = r.store.makeTopic({ title: "Backups" }).id;
+  const report = (topic: string, urgent = false) => { r.clock.now += 1000; return ok(r.store.report(r.store.seen({ provider: "program", session: `Backup@${topic}`, topic, name: "Backup" }).id, { text: "The disk is full.", urgent })).id; };
+  const plain = report(lake.id), urgent = report(only, true), cards = () => (r.page.kept().reports as Line[]).map(m => [m.id, m.topic, m.text, !!m.urgent]);
+  expect(cards()).toEqual([[urgent, only, "The disk is full.", true], [plain, lake.id, "The disk is full.", false]]);
+  expect(r.page.lines(only).entries).toMatchObject([{ id: urgent, who: "agent", kind: "report", name: "Backup" }]);
+  expect(Object.fromEntries(r.page.kept().topics.map(t => [t.id, t.agent]))).toEqual({ [lake.id]: true, [only]: false });
+  expect(r.page.live().agents.map(a => a.id)).toEqual([lake.agent]);
+  r.fetch.read([urgent]);
+  expect(cards().map(c => c[0])).toEqual([plain]);
 });
 
 // ---- what goes on ----
@@ -194,6 +281,19 @@ test("a task that ended is in sight for a day", () => {
   const goes = ok(r.store.setTask({ source: "agent" }, { title: "goes on", topic: lake.id })).id;
   expect(r.page.kept().tasks.map(t => t.id).sort()).toEqual([today, goes].sort());
   expect(Object.keys(r.page.live().standing).sort()).toEqual([today, goes].sort());
+});
+
+test("the page is given what is open of every kind, the one that moved last first, and of what ended today only what is kept by hand", () => {
+  const r = rig(), lake = r.topic("Lake survey"), KINDS = ["agent", "checklist", "fetch", "labd"];
+  const make = (source: string, title: string) => { r.clock.now += 1000; return ok(r.store.setTask({ source, ref: `${source} ${title}` }, { title, topic: lake.id })).id; };
+  const open = KINDS.map(k => make(k, "open")), over = KINDS.map(k => make(k, "over"));
+  over.forEach((id, i) => r.store.endTask(id, i % 2 ? "failed" : "done"));
+  // They move in another order than they were made in.
+  const moved = [2, 0, 3, 1].map(i => { r.clock.now += 1000; ok(r.store.setTask({ id: open[i]! }, { now: "further" })); return open[i]!; });
+  const { tasks } = r.page.kept();
+  expect(tasks.filter(t => !t.ended).map(t => t.id)).toEqual(moved.toReversed());
+  expect(ids(tasks.filter(t => t.ended)).sort()).toEqual(over.slice(0, 3).sort());
+  expect(Object.keys(r.page.live().standing).sort()).toEqual(ids(tasks).sort());
 });
 
 test("an agent that works shows what set it off and when; one at rest does not", () => {
@@ -233,4 +333,18 @@ test("the paper of work an agent offers is not told by its path", () => {
   const given = all(r, lake.id);
   expect(given).toContain("Map the shore");
   expect(given).not.toContain("/hidden");
+});
+
+test("a topic whose agent hasn't started says so in place of its old line, until one is there or the user is asked no more", () => {
+  const r = rig(), lake = r.store.makeTopic({ title: "Lake survey" }).id, busy = r.topic("Site rebuild"), now = (id: string) => r.page.kept().topics.find(t => t.id === id)!.now;
+  r.store.setTopic(lake, "agent", { status: "Mapping the shore" }); r.store.setTopic(busy.id, "agent", { status: "Laying stones" });
+  for (const [pane, topic] of [[71, lake], [72, busy.id]] as const) r.store.launched(pane, topic, undefined, { pid: process.pid, what: "{}" });
+  expect(now(lake)).toBe("Mapping the shore");
+  for (const told of ["trust", "late", "left"] as const) {
+    for (const pane of [71, 72]) r.store.noteLaunch(pane, { told });
+    expect(now(lake)).toStartWith("Not started");
+    expect(now(busy.id)).toBe("Laying stones"); // somebody is at work there
+  }
+  r.store.unlaunch(71);
+  expect(now(lake)).toBe("Mapping the shore");
 });

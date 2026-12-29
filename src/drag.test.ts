@@ -37,6 +37,12 @@ test("topics quiet for the chosen days are ticked, and what a done one left what
 
 test("the button says what it will do, one or many, and nothing when nothing is ticked", () => {
   const deed: (ticked: Quiet[], shells: number) => string = tidy.deed, bare = quiet("bare", "a", 3, { tabs: 0 }), one = quiet("one", "a", 3), two = quiet("two", "a", 3, { tabs: 2 }), left = quiet("left", "a", 3, { done: true });
-  expect([[], [bare], [one], [one, two, bare], [left], [left, one]].map(l => deed(l, 0))).toEqual(["", "Clear 1 topic", "Clear 1 topic and close 1 tab", "Clear 3 topics and close 3 tabs", "Close 1 tab", "Clear 1 topic and close 2 tabs"]);
-  expect([deed([], 1), deed([], 4), deed([one], 3)]).toEqual(["Close 1 tab", "Close 4 tabs", "Clear 1 topic and close 4 tabs"]);
+  expect([[], [bare], [one], [one, two, bare], [left], [left, one]].map(l => deed(l, 0))).toEqual(["", "Archive 1 topic", "Archive 1 topic and close 1 tab", "Archive 3 topics and close 3 tabs", "Close 1 tab", "Archive 1 topic and close 2 tabs"]);
+  expect([deed([], 1), deed([], 4), deed([one], 3)]).toEqual(["Close 1 tab", "Close 4 tabs", "Archive 1 topic and close 4 tabs"]);
+});
+
+test("what came of it names what was archived and what was closed, and says so when it was nothing", () => {
+  const said = (topics: string[], tabs: number): string => tidy.outcome({ topics, tabs });
+  expect([said(["a"], 1), said(["a", "b"], 3), said([], 2)]).toEqual(["1 topic archived, 1 tab closed", "2 topics archived, 3 tabs closed", "2 tabs closed"]);
+  expect(said([], 0)).toMatch(/nothing/i);
 });

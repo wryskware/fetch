@@ -92,3 +92,15 @@ Only grows; the newest is at the bottom. What the fields mean is in [[README]].
 - **Consequences:** What it is told only ever grows within a session. The database is what remembers, so a session can end at any time.
 - **Supersedes:** None
 - **Canonical sources:** [[../design]], [[../7_Research/2026-12-22_a-lasting-claude-code-session]]
+
+## D-0008 — Thinking something through has a thread of its own
+
+- **Date:** 2026-12-26
+- **Status:** Proposed
+- **Scope:** Planning, handing off, and what agents tell afterwards
+- **Decided by:** the owner agreed to the outline on 2026-12-26; the entry itself waits for their acceptance
+- **Decision:** A planning thread is a direct talk with a planner that builds nothing, with a plan beside it. Work starts only with the user's go for pieces they were shown. The thread stays open, and what the agents of its pieces tell and ask comes to it.
+- **Rationale:** The assistant is made for doing at once what was said. While the user is still finding out what they want, that sends work off too early, and what is decided on the way reaches nobody.
+- **Consequences:** D-0003 holds everywhere else. In a thread, only words that start the work are a go.
+- **Supersedes:** None
+- **Canonical sources:** [[../planning]]

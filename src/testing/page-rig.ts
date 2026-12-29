@@ -3,8 +3,9 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { Wrote } from "../agents/line";
 import type { Agents, Live } from "../agents/types";
-import { Fetch } from "../fetch";
+import { Fetch, type FetchOptions } from "../fetch";
 import { Page } from "../page";
 import { serve, type PageOptions } from "../server";
 import { Store } from "../store/store";
@@ -61,6 +62,15 @@ export class FakeAgents implements Agents {
   now() { return this.live; }
   trouble() { return ""; }
   watch(f: () => void) { this.heard.add(f); return () => { this.heard.delete(f); }; }
+  /** Those with a line, whom the user talks to, and what one of them writes over its line. */
+  readonly lines = new Set<Id>();
+  talks: Id[] = [];
+  private hearers = new Set<(agent: Id, w: Wrote) => void>();
+  writes(agent: Id, w: Wrote) { for (const f of this.hearers) f(agent, w); }
+  listen() {}
+  talk(on: ReadonlySet<Id>) { this.talks = [...on]; }
+  lined(agent: Id) { return this.lines.has(agent); }
+  hears(f: (agent: Id, w: Wrote) => void) { this.hearers.add(f); return () => { this.hearers.delete(f); }; }
   async deliver() {
     await this.hold;
     for (const d of this.store.waiting()) { this.did.push(`words: ${d.text}`); this.store.mark(d.id, this.fails ? "failed" : "arrived", this.fails, d.agent); }
@@ -75,9 +85,14 @@ export class FakeAgents implements Agents {
     const r = await this.done(`restart ${id}`);
     return r.ok ? { ok: true as const, waits } : r;
   }
-  go(id: Id) { return this.done(`go ${id}`); }
+  go(id: Id, far = false) { return this.done(`go ${id}${far ? " from afar" : ""}`); }
+  starting() { return false; }
+  async arrivals() { return { ok: true as const, all: [] }; }
+  async trust() { return { ok: true as const }; }
+  async startAgain() { return { ok: true as const }; }
   copies() { return false; }
   async changed() { return []; }
+  async tokens() { return 0; }
   async stands() { return { ok: true as const, how: "free" as const }; }
   async tabs() { return { ok: true as const, shells: [], agents: this.live.map(l => ({ id: l.id, topic: l.topic, why: "" })) }; }
   async shut(what: { agents: Id[]; shells: number[] }) { this.did.push(`shut ${[...what.agents, ...what.shells].join(" ")}`); this.live = this.live.filter(l => !what.agents.includes(l.id)); return { gone: what.agents.length + what.shells.length, stay: [] }; }
@@ -90,14 +105,14 @@ export class FakeAgents implements Agents {
 export type Turn = (t: { text: string; tool(name: string, input: object): Promise<string>; writes(words: string): void; url: string; key: string }) => string | Promise<string>;
 
 /** Fetch with a script for the assistant: each turn takes the next of `turns`, and says "Noted." once there are none left. */
-export function rig(o: { dir?: string; file?: boolean; turns?: Turn[]; page?: Partial<PageOptions>; fonts?: string } = {}) {
+export function rig(o: { dir?: string; file?: boolean; turns?: Turn[]; page?: Partial<PageOptions>; fonts?: string; address?: string; earlier?: FetchOptions["earlier"] } = {}) {
   const dir = o.dir ?? tempHome(), state = join(dir, "state");
   mkdirSync(state, { recursive: true });
   const clock = { now: Date.now() }, store = new Store(o.file ? join(state, "fetch.db") : ":memory:", () => clock.now), agents = new FakeAgents(store), turns = o.turns ?? [], told: string[] = [];
   let runs = { model: "claude-one", effort: "low" }, served: ReturnType<typeof serve> | undefined;
   const fetch = new Fetch({
-    store, agents, dir: state, home: join(dir, "home"), clock: () => clock.now, readable: p => p.filter(x => x.startsWith("/w/")), briefEveryMs: 0,
-    settings: () => ({ assistant: runs, agents: [{ name: "One", agent: "claude", model: "claude-one", effort: "low", for: "" }], default: "One", folders: {}, relay: "", adobeFonts: o.fonts ?? "" }),
+    store, agents, dir: state, home: join(dir, "home"), clock: () => clock.now, readable: p => p.filter(x => x.startsWith("/w/")), briefEveryMs: 0, earlier: o.earlier,
+    settings: () => ({ assistant: runs, agents: [{ name: "One", agent: "claude", model: "claude-one", effort: "low", for: "" }], default: "One", folders: {}, summary: null, relay: "", copies: { folder: "", days: 0 }, archiveDays: 3, adobeFonts: o.fonts ?? "", address: o.address ?? "", updatesFrom: "" }),
     chats: {
       tools: () => `http://127.0.0.1:${served?.server.port ?? 1}/assistant`,
       open: c => ({
@@ -115,7 +130,7 @@ export function rig(o: { dir?: string; file?: boolean; turns?: Turn[]; page?: Pa
     },
   });
   let ended = false;
-  const end = async () => { if (ended) return; ended = true; for (const f of ends.splice(0)) f(); served?.server.stop(true); await fetch.close(); store.close(); }, ends: (() => void)[] = [];
+  const end = async () => { if (ended) return; ended = true; for (const f of ends.splice(0)) f(); served?.close(); served?.server.stop(true); await fetch.close(); store.close(); }, ends: (() => void)[] = [];
   undo.push(end);
   return {
     dir, state, store, agents, fetch, clock, told, end,
@@ -135,7 +150,7 @@ export function rig(o: { dir?: string; file?: boolean; turns?: Turn[]; page?: Pa
   };
 }
 
-type Pushed = Partial<Record<"own" | "kept" | "live" | "doing", any>>;
+type Pushed = Partial<Record<"own" | "kept" | "live" | "doing" | "talk", any>>;
 function client({ server, url, calls }: ReturnType<typeof serve>, atEnd: (f: () => void) => void) {
   const at = `http://127.0.0.1:${server.port}`, Cookie = `fetch_${server.port}=the-key`, signal = () => AbortSignal.timeout(LIMIT);
   /** Headers of the page itself, changed; an empty one is left out. */
@@ -146,9 +161,9 @@ function client({ server, url, calls }: ReturnType<typeof serve>, atEnd: (f: () 
     json: async (path: string): Promise<any> => { const r = await get(path); if (r.status !== 200) throw Error(`${path}: ${r.status}`); return r.json(); },
     post: (path: string, body: unknown = {}, h: Record<string, string> = {}) => globalThis.fetch(at + path, { method: "POST", signal: signal(), body: typeof body === "string" ? body : JSON.stringify(body), headers: headers({ Origin: at, "Content-Type": "application/json", ...h }) }),
     paste: (bytes: Uint8Array<ArrayBuffer>, h: Record<string, string> = {}) => globalThis.fetch(`${at}/paste`, { method: "POST", signal: signal(), body: bytes, headers: headers({ Origin: at, "Content-Type": "image/png", ...h }) }),
-    /** Listens as a page does. `next` gives the next push; `till` the first that is as asked, and `had` is all that came. */
-    async events() {
-      const over = new AbortController(), reader = (await globalThis.fetch(`${at}/events`, { headers: { Cookie }, signal: over.signal })).body!.getReader(), text = new TextDecoder(), had: Pushed[] = [];
+    /** Listens as a page does. `next` gives the next push; `till` the first that is as asked, `ended` waits until Fetch ends it, and `had` is all that came. */
+    async events(h: Record<string, string> = {}) {
+      const over = new AbortController(), reader = (await globalThis.fetch(`${at}/events`, { headers: headers(h), signal: over.signal })).body!.getReader(), text = new TextDecoder(), had: Pushed[] = [];
       atEnd(() => over.abort());
       let got = "";
       const next = async (): Promise<Pushed> => {
@@ -163,10 +178,34 @@ function client({ server, url, calls }: ReturnType<typeof serve>, atEnd: (f: () 
           got += text.decode(value, { stream: true });
         }
       };
-      return { had, next, async till(so: (p: Pushed) => unknown) { for (;;) { const p = await next(); if (so(p)) return p; } }, close: () => over.abort() };
+      return { had, next, async till(so: (p: Pushed) => unknown) { for (;;) { const p = await next(); if (so(p)) return p; } },
+        async ended() { for (;;) try { await next(); } catch (e) { if ((e as Error).message === "the stream ended") return; throw e; } }, close: () => over.abort() };
     },
   };
 }
 
 /** The first bytes of a picture and something after them. */
 export const picture = (more = "", head = "\x89PNG\r\n\x1a\n") => new Uint8Array(Buffer.from(head + more + "\0".repeat(16), "latin1"));
+
+type Line = Awaited<ReturnType<ReturnType<typeof client>["events"]>>;
+/** An open page as `/show` knows it, by its stream and its way to post. It says that it was looked at only when `seen` is given, and goes nowhere by itself. */
+export async function openPage(name: string, line: Line, post: (path: string, body: unknown) => Promise<Response>, seen?: boolean) {
+  const { stream } = (await line.next()) as { stream?: string };
+  if (!stream) throw Error("the first push has no stream");
+  const did = async (path: string, body: object) => { const r = await post(path, body); if (r.status !== 200) throw Error(`${path} of ${name}: ${r.status}`); };
+  const looked = (seen: boolean) => did("/looked", { stream, seen }), went = (sent: string) => did("/went", { sent });
+  /** The next push that sends it somewhere. */
+  const told = () => within(`${name} to be sent somewhere`, line.till(x => "show" in x) as Promise<unknown> as Promise<{ show: string; sent: string }>, 3000);
+  if (seen !== undefined) await looked(seen);
+  return { name, line, stream, looked, went, told, async goes() { const { show, sent } = await told(); await went(sent); return show; } };
+}
+export type OpenPage = Awaited<ReturnType<typeof openPage>>;
+/** Where each page was sent since this was asked last. A change that every page hears of comes behind whatever was sent before it, so nothing is still on its way. */
+export async function sentSince(r: ReturnType<typeof rig>, pages: OpenPage[]) {
+  const title = `Heard by all, ${crypto.randomUUID()}`;
+  r.topic(title);
+  return Object.fromEntries(await Promise.all(pages.map(async p => {
+    await p.line.till(x => JSON.stringify(x).includes(title));
+    return [p.name, p.line.had.splice(0).flatMap(x => ("show" in x ? [x.show as string] : []))] as const;
+  })));
+}

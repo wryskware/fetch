@@ -6,7 +6,7 @@ import * as side from "../web/side.js";
 
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR, NOW = Date.UTC(2030, 0, 10, 12);
 interface Topic { id: string; project: string; title: string; done: boolean; changed: number; star?: boolean }
-interface Shown extends Topic { needs: number; tasks: { id: string }[]; more: number; agents: { fold?: string; rows?: { id: string }[]; more?: string } | null }
+interface Shown extends Topic { needs: number; tasks: { id: string }[]; more: number; agents: { fold?: string; rows?: { id: string }[]; more?: string } | null; of?: string }
 interface Group { id: string; name: string; needs: number; topics: Shown[]; older: number; shut?: boolean }
 const steps = (done: number, of: number) => Array.from({ length: of }, (_, i) => ({ text: `step ${i + 1}`, done: i < done }));
 const topic = (id: string, project: string, ago = HOUR, more = {}): Topic => ({ id, project, title: `the ${id}`, done: false, changed: NOW - ago, ...more });
@@ -14,7 +14,7 @@ const agent = (id: string, topic: string, state: string) => ({ id, topic, state,
 const task = (id: string, topic: string, more = {}) => ({ id, topic, title: id, steps: [] as { text: string; done: boolean }[], now: "", moved: NOW, count: null, time: null, waits: null, ended: 0, how: "", ...more });
 /** A world where nothing goes on, with what a test puts in it. */
 const world = (over = {}) => ({ projects: [{ id: "k", name: "Keyboard" }, { id: "h", name: "Harbour" }] as { id: string; name: string; star?: boolean }[], order: [] as string[], topics: [] as Topic[], queue: [] as object[], holds: [] as object[], agents: [] as object[], tasks: [] as object[], standing: {}, ...over });
-const plan = (v: ReturnType<typeof world>, ui: { open?: string; folds?: Record<string, number>; hide?: boolean; moving?: string } = {}): { projects: Group[]; quiet: Group[] } => side.plan(v, { open: "", folds: {}, hide: false, ...ui }, NOW);
+const plan = (v: ReturnType<typeof world>, ui: { open?: string; folds?: Record<string, number>; hide?: boolean; moving?: string; front?: string; active?: boolean } = {}): { projects: Group[]; quiet: Group[]; active?: Shown[] } => side.plan(v, { open: "", folds: {}, hide: false, ...ui }, NOW);
 const ids = (g?: { topics: Topic[] }) => g?.topics.map(t => t.id);
 const by = (p: ReturnType<typeof plan>, id: string) => p.projects.find(g => g.id === id);
 const FOLD = 1, SHOW = 0;
@@ -113,6 +113,71 @@ test("the topic whose chat is open is in sight wherever it is, and only it for t
   for (const folds of [{}, { "project:k": FOLD }] as Record<string, number>[]) expect(ids(by(plan(v, { open: "still", folds }), "k"))).toEqual(["still"]);
 });
 
+test("the topic of the card in front has a row wherever it is, and only it for that; with another card in front its own is gone again", () => {
+  const topics = [topic("new", "h"), topic("old", "h", 9 * DAY), topic("older", "h", 10 * DAY), topic("over", "h", 9 * DAY, { done: true }), topic("still", "k", 9 * DAY), topic("stiller", "k", 9 * DAY)], v = world({ topics });
+  const rows = (ui: Parameters<typeof plan>[1]) => { const p = plan(v, ui); return [ids(by(p, "h")), ids(by(p, "k")), p.quiet.map(g => g.id)]; };
+  const before = rows({});
+  expect(before).toEqual([["new"], undefined, ["k"]]);
+  expect(rows({ front: "old" })).toEqual([["new", "old"], undefined, ["k"]]);
+  expect(rows({ front: "over" })).toEqual([["new", "over"], undefined, ["k"]]);
+  expect(rows({ front: "still" })).toEqual([["new"], ["still"], []]);
+  expect(rows({ front: "new" })).toEqual(before);
+  for (const front of ["old", "over", "new"]) expect(rows({ front, folds: { "project:h": FOLD } })).toEqual([[front], undefined, ["k"]]);
+  expect(rows({ front: "still", folds: { "project:k": FOLD } })).toEqual([["new"], ["still"], []]);
+  // The chat on the screen keeps its row beside it.
+  expect(rows({ front: "older", open: "old" })).toEqual([["new", "old", "older"], undefined, ["k"]]);
+});
+
+// ---- active topics first ----
+
+/** Work in every kind of place: a project in sight, one that is folded, one with nothing else but old topics, one with nothing else at all, and in no project. */
+const busyWorld = () => world({
+  projects: [["h", "Harbour"], ["k", "Keyboard"], ["q", "Quarry"], ["r", "Reef"], ["s", "Solo"]].map(([id, name]) => ({ id: id!, name: name! })),
+  topics: [topic("sky", "h", 9 * DAY), topic("over", "h", HOUR, { done: true }), topic("sea", "h"), topic("rest", "h"), topic("dusty", "h", 9 * DAY), topic("keys", "k"), topic("tilt", "k"), topic("dig", "q", 9 * DAY), topic("pit", "q", 9 * DAY), topic("fish", "r"), topic("crab", "r"), topic("one", "s"), topic("loose", "")],
+  agents: [...["over", "tilt", "dig", "fish", "one", "loose"].map(t => agent(`on ${t}`, t, "working")), agent("i", "rest", "idle"), agent("n", "keys", "needs")],
+  tasks: [task("bake", "sky"), task("held", "rest", { waits: { on: "job", why: "the bake" } }), task("left", "keys")], standing: { bake: "going", held: "waiting", left: "stopped" },
+  queue: [{ topic: "sky" }, { topic: "sky" }, { topic: "sea" }, { topic: "fish" }, { topic: "crab" }, { topic: "crab", later: NOW + HOUR }, { topic: "" }], holds: [{ topic: "loose" }, { topic: "sea" }],
+});
+const FOLDED = { "project:r": FOLD };
+
+test("with the active ones first, every topic that is worked on stands there with its project's name, wherever it is from, and all others stay in their projects", () => {
+  const p = plan(busyWorld(), { active: true, folds: FOLDED });
+  expect(Object.fromEntries(p.active!.map(t => [t.id, t.of || ""]))).toEqual({ sky: "Harbour", over: "Harbour", tilt: "Keyboard", dig: "Quarry", fish: "Reef", one: "Solo", loose: "" });
+  expect(p.active).toHaveLength(7);
+  // A project whose topics are all active is not there; one with only old ones left is, and says how many.
+  expect(p.projects.map(g => [g.id, ids(g), g.older])).toEqual([["h", ["sea", "rest"], 1], ["k", ["keys"], 0], ["q", [], 1], ["r", [], 0]]);
+  expect(p.quiet).toEqual([]);
+});
+
+test("with the active ones first no topic is there twice or lost, and what waits for the user is counted once, at its project or on its topic", () => {
+  const v = busyWorld(), open = Object.fromEntries(v.projects.flatMap(p => [[`project:${p.id}`, SHOW], [`older:${p.id}`, SHOW]]));
+  for (const front of ["", "dig", "pit", "crab"]) {
+    const p = plan(v, { active: true, folds: open, front });
+    expect([...p.active!, ...p.projects.flatMap(g => g.topics)].map(t => t.id).sort()).toEqual(v.topics.map(t => t.id).sort());
+  }
+  const p = plan(v, { active: true, folds: FOLDED });
+  expect(Object.fromEntries(p.active!.filter(t => t.needs).map(t => [t.id, t.needs]))).toEqual({ sky: 2, fish: 1, loose: 1 });
+  expect(Object.fromEntries(p.projects.map(g => [g.id, g.needs]))).toEqual({ h: 2, k: 0, q: 0, r: 1 });
+});
+
+test("the active topics keep their order as they move and however they are told, those with a star first", () => {
+  const at = (...ago: number[]) => ["a", "b", "c", "d"].map((id, i) => topic(id, i % 2 ? "h" : "k", ago[i]! * MIN, { star: id === "b" })), agents = ["a", "b", "c", "d"].map(t => agent(`on ${t}`, t, "working"));
+  const orders = [world({ topics: at(1, 2, 3, 4), agents }), world({ topics: at(4, 3, 2, 1), agents }), world({ topics: at(2, 4, 1, 3).reverse(), agents: agents.toReversed() }), world({ topics: at(1, 2, 3, 4), agents, order: ["k", "h"] })].map(v => plan(v, { active: true }).active!.map(t => t.id));
+  expect([orders[0]![0], orders[0]!.toSorted()]).toEqual(["b", ["a", "b", "c", "d"]]);
+  expect(orders.slice(1)).toEqual([orders[0]!, orders[0]!, orders[0]!]);
+});
+
+test("without the active ones first there is no list of them, nor while a project is moved: then every project has its place to be moved to", () => {
+  const v = busyWorld(), off = plan(v, { active: false, folds: FOLDED });
+  expect("active" in off).toBe(false);
+  expect(off).toEqual(plan(v, { folds: FOLDED }));
+  expect(ids(by(off, "s"))).toEqual(["one"]);
+  const moved = plan(v, { active: true, moving: "project:h" });
+  expect(moved).toStrictEqual(plan(v, { moving: "project:h" }));
+  expect(moved.projects.map(g => g.id)).toEqual(["h", "k", "q", "r", "s", ""]);
+  expect(plan(world(), { active: true })).toEqual({ active: [], projects: [], quiet: [] });
+});
+
 test("a count has only what waits for the user", () => {
   const topics = [topic("sky", "h"), topic("sea", "h")], tasks = [task("t", "sea", { waits: { on: "agent", why: "the bake" } })];
   const none = by(plan(world({ topics, tasks, standing: { t: "waiting" }, agents: [agent("a", "sky", "working"), agent("b", "sea", "idle")] })), "h")!;
@@ -122,14 +187,39 @@ test("a count has only what waits for the user", () => {
   expect([h.needs, Object.fromEntries(h.topics.map(t => [t.id, t.needs]))]).toEqual([4, { sky: 3, sea: 1 }]);
 });
 
+test("a snoozed question counts nowhere: its topic doesn't wait for the user, nor does its project, and is not in sight for it", () => {
+  const topics = [topic("sky", "h"), topic("sea", "h"), topic("old", "h", 9 * DAY)], later = NOW + HOUR;
+  const h = by(plan(world({ topics, queue: [{ topic: "sky", later }, { topic: "sea", later }, { topic: "sea", later: 0 }, { topic: "old", later }] })), "h")!;
+  expect([h.needs, h.topics.map(t => [t.id, t.needs]), h.older]).toEqual([1, [["sea", 1], ["sky", 0]], 1]);
+  expect(plan(world({ topics: [topic("old", "h", 9 * DAY)], queue: [{ topic: "old", later }] })).quiet.map(g => g.name)).toEqual(["Harbour"]);
+});
+
 // ---- tasks and agents under a topic ----
 
-test("a topic shows up to three tasks that go on, else the one that ended last", () => {
-  const tasks = [task("over", "sky", { ended: NOW - MIN, how: "done" }), ...["a", "b", "c", "d", "e"].map((id, i) => task(id, "sky", { moved: NOW - i * MIN }))], topics = [topic("sky", "h")], shown = (list: object[]) => by(plan(world({ topics, tasks: list })), "h")!.topics[0]!;
-  const many = shown(tasks), few = shown(tasks.slice(0, 2));
-  expect([many.tasks.length, many.more, many.tasks.some(t => t.id === "over")]).toEqual([3, 2, false]);
-  expect(few.tasks.map(t => t.id)).toEqual(["a"]);
-  expect(shown([task("first", "sky", { ended: NOW - 2 * HOUR, how: "done" }), task("last", "sky", { ended: NOW - HOUR, how: "failed" }), task("mid", "sky", { ended: NOW - 1.5 * HOUR, how: "done" })]).tasks.map(t => t.id)).toEqual(["last"]);
+/** What the one topic there is looks like with these tasks under it. */
+const under = (tasks: object[], standing = {}) => by(plan(world({ topics: [topic("sky", "h")], tasks, standing })), "h")!.topics[0]! as Shown & { busy: boolean };
+
+test("a topic shows up to three tasks with something left to do, the one that moved last first, and none that is over", () => {
+  const over = [task("over", "sky", { ended: NOW - MIN, how: "done" }), task("ticked", "sky", { steps: steps(3, 3) })], going = ["d", "b", "a", "e", "c"].map(id => task(id, "sky", { steps: steps(1, 3), moved: NOW - "abcde".indexOf(id) * MIN - MIN }));
+  const many = under([...over, ...going]), few = under([...over, going[2]!]);
+  expect([many.tasks.map(t => t.id), many.more]).toEqual([["a", "b", "c"], 2]);
+  expect([few.tasks.map(t => t.id), few.more]).toEqual([["a"], 0]);
+  const ended = under([task("first", "sky", { ended: NOW - 2 * HOUR, how: "done" }), task("last", "sky", { ended: NOW - HOUR, how: "failed" }), task("mid", "sky", { ended: NOW - 1.5 * HOUR, how: "dropped" })], { first: "done", last: "failed", mid: "dropped" });
+  expect([ended.tasks, ended.more]).toEqual([[], 0]);
+});
+
+test("a task whose steps are all ticked is there only while it waits, and else its topic is not worked on, also while its agent still is", () => {
+  const see = (done: number, standing: string) => { const t = under([task("t", "sky", { steps: steps(done, 2) })], { t: standing }); return [t.tasks.length, t.more, t.busy]; };
+  expect([see(2, "waiting"), see(2, "going"), see(2, "stopped")]).toEqual([[1, 0, false], [0, 0, false], [0, 0, false]]);
+  expect([see(1, "going"), see(1, "stopped")]).toEqual([[1, 0, true], [1, 0, false]]);
+  // One without steps has none left to tick, and is not over for that.
+  expect(under([task("t", "sky")], { t: "going" }).busy).toBe(true);
+});
+
+test("a task nobody is on that has not moved for more than a day is out of sight until it moves; one that waits or goes stays, however old", () => {
+  const there = (standing: string, ago: number) => under([task("t", "sky", { steps: steps(1, 2), moved: NOW - ago })], { t: standing }).tasks.length;
+  expect([there("stopped", DAY + MIN), there("stopped", DAY - MIN), there("stopped", 0)]).toEqual([0, 1, 1]);
+  expect([there("waiting", 30 * DAY), there("going", 30 * DAY)]).toEqual([1, 1]);
 });
 
 test("agents have rows while one works or needs a hand, else one line; what the user folded or unfolded stays so, and all can be hidden", () => {
@@ -219,4 +309,17 @@ test("how long something takes is said as one would say it, and near enough", ()
     if (!(Math.abs(n - ms) <= size[unit!]! / (unit === "min" ? 2 : 4) + 1)) throw Error(`${ms / MIN} minutes came out as "${said}"`);
   }
   expect(side.span(1000)).toBe("1 min");
+});
+
+// ---- reports to read ----
+
+test("unread reports are counted at their topic and its project, folded or not, apart from what waits, and without the snoozed ones", () => {
+  const report = (topic: string, more = {}) => ({ id: `${topic}${Math.random()}`, topic, agent: "a", ...more });
+  const v = world({ topics: [topic("sky", "h"), topic("sea", "h"), topic("tilt", "k")], queue: [{ topic: "sea" }], reports: [report("sky"), report("sky"), report("sea"), report("sea", { later: NOW + HOUR })] });
+  for (const folds of [{}, { "project:h": FOLD }] as Record<string, number>[]) {
+    const h = by(plan(v, { folds }), "h") as Group & { news: number };
+    expect([h.news, h.needs]).toEqual([3, 1]);
+  }
+  const p = plan(v), news = (id: string) => Object.fromEntries((by(p, id)!.topics as (Shown & { news: number })[]).map(t => [t.id, t.news]));
+  expect([news("h"), news("k")]).toEqual([{ sky: 2, sea: 1 }, { tilt: 0 }]);
 });

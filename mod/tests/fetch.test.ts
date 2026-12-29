@@ -6,7 +6,10 @@ import { describe, expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
 import { register } from '../hooks/register'
-import { TOOLS } from '../hooks/tools'
+import { PLANNERS, TOOLS as ALL } from '../hooks/tools'
+
+/** What every session has. The planner's own tools are only registered in a planning thread. */
+const TOOLS = ALL.filter(t => !PLANNERS.includes(t.name))
 
 const EXE = '/opt/fetch/fetch'
 const CARD = '20261208-abcde'
@@ -93,6 +96,13 @@ describe('the tools', () => {
     await start($)
     expect(Object.keys(w.tools).sort()).toEqual(['ask_user', 'cards', 'note', 'reply_on_card', 'report_to_user', 'second_agent', 'task', 'tell_agent', 'topic', 'wait', 'withdraw_card'])
     for (const tool of TOOLS) expect(w.tools[tool.name]).toMatchObject(JSON.parse(JSON.stringify(tool)))
+  })
+
+  test('those that write to the user say that commands go in code', () => {
+    for (const name of ['ask_user', 'report_to_user', 'reply_on_card']) {
+      const said = TOOLS.find(t => t.name === name)?.description ?? ''
+      expect([name, said.split(/[.\n]/).some(s => /\bcommands?\b/i.test(s) && /backtick|fence|\bcode\b/i.test(s))]).toEqual([name, true])
+    }
   })
 
   test('each runs `fetch tool NAME` in the session environment, with exactly its own input as JSON, and gives back what it says', async ($, on) => {

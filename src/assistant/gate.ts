@@ -3,6 +3,8 @@ import type { Store } from "../store/store";
 import type { Id, Question } from "../store/types";
 import { homeOf, names, shortPath } from "../places";
 import type { Act, Doubt } from "./tools";
+import { isPlan } from "../plan";
+import { parkedOn } from "../ways";
 
 export type Gate = { go: true } | { ask: string } | { refuse: string };
 
@@ -40,12 +42,14 @@ export function gate(a: Act, c: GateContext): Gate {
     const q: Question | null = c.store.question(a.question);
     if (!q || q.settled) return { refuse: "that question is no longer open" };
     if (c.chat && q.topic !== c.chat) return { refuse: "that question is another topic's; it waits in the main chat" };
+    if (parkedOn(c.store, q.id)) return { refuse: "each idea on that card has buttons of its own, to start, plan or drop it. Words about them go to the planning thread with tell" };
     if (a.option && !q.asked.options.some(o => o.label === a.option)) return { refuse: `"${a.option}" is not one of its options` };
     // Agents file an approval for what cannot be undone, so a yes to it has to be a yes to that one.
     if (q.kind === "approval" && q.id !== c.table && a.doubt.first === "none") return { ask: `Is this your answer to "${q.asked.text}"?` };
   }
-  if ((a.do === "tell" || a.do === "stop" || a.do === "second" || a.do === "split") && !topic) return { refuse: "it names no topic" };
+  if ((a.do === "tell" || a.do === "stop" || a.do === "second" || a.do === "split" || a.do === "archive") && !topic) return { refuse: "it names no topic" };
   if ("agent" in a && a.agent && c.store.agent(a.agent)?.topic !== topic?.id) return { refuse: "that agent is on another topic" };
+  if ((a.do === "second" || a.do === "split") && isPlan(topic)) return { refuse: "a planning thread has its planner alone; its pieces become topics when the owner hands them off there" };
   if (a.do === "second" && !c.staffed(a.topic)) return { refuse: "no agent is on that topic yet; tell it, and one starts" };
   if (a.do === "second" && c.full(a.topic)) return { refuse: "as many agents are on that topic as may be; tell one of them" };
   if (a.do === "split" && c.store.agent(a.agent)?.over) return { refuse: "that part is over already; start a topic for what is left of it" };

@@ -2,44 +2,53 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="build" content="">
 <meta name="fonts" content="">
 <title>Fetch</title>
+<meta name="theme-color" content="#0e0c1c">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
 <link rel="icon" href="icon.svg">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="manifest" href="manifest.webmanifest">
 <link rel="stylesheet" href="style.css">
 <script type="module" src="app.js"></script>
 </head>
 <body>
 <aside id="side" aria-label="Topics">
-  <header><h1>Fetch</h1><button id="model" title="What Fetch itself thinks with"></button><button id="agents" hidden></button><span id="mode"></span></header>
+  <header><h1>Fetch</h1><button id="shut">Close</button><button id="model" title="What Fetch itself thinks with"></button><button id="agents" hidden></button><span id="mode"></span></header>
   <div id="topics"></div>
-  <footer><button id="tidy">Clear up</button><button id="prefs">Settings</button></footer>
+  <footer><button id="tidy">Clean up</button><button id="prefs">Settings</button><button id="active" title="Topics that are worked on now come first, whatever project they are in">Active first</button></footer>
 </aside>
+<div id="shade" hidden></div>
 <main>
   <div id="top"><div id="update" role="status" hidden></div><section id="changes" aria-label="What's new" hidden></section></div>
-  <header id="head"><div><button id="menu" aria-label="Show topics" aria-expanded="false">Topics</button><h2 id="title"></h2><button id="star" class="star" hidden></button><button id="more" class="quiet" aria-controls="topic" aria-expanded="false" hidden>About</button></div><div id="views" role="group" aria-label="How the chat is drawn"></div><dl id="topic" hidden></dl></header>
+  <header id="head"><div><button id="menu" aria-label="Show topics" aria-expanded="false">Topics</button><h2 id="title"></h2><button id="star" class="star" hidden></button><button id="more" class="quiet" aria-controls="topic" aria-expanded="false" hidden>About</button><button id="showplan" class="quiet" aria-controls="thread" aria-expanded="false" hidden>The plan</button><span id="whom" role="group" aria-label="Whom you talk to" hidden><button type="button">Fetch</button><button type="button">Its agent</button></span></div><button id="snoozed" popovertarget="backlog" hidden></button><dl id="topic" hidden></dl></header>
   <div id="scroll" tabindex="-1"><button id="earlier" class="quiet" hidden>Earlier messages</button><div id="talk" role="log" aria-label="Conversation"></div></div>
   <div id="dock">
     <p id="busy" role="status"></p>
     <section id="table" aria-label="Waiting on you" hidden><i></i><i></i><i></i><div id="face"></div></section>
+    <button id="small" type="button" title="Open it again (Alt+↑)" hidden></button>
     <section id="command" aria-label="Fetch's own model" hidden></section>
     <form id="form">
       <p id="to" hidden></p>
       <div id="attached" hidden></div>
       <textarea id="input" rows="1" aria-label="Message" autofocus></textarea>
+      <button id="add" type="button" aria-label="Add a picture" title="Add a picture">+</button><input id="photo" type="file" accept="image/jpeg,image/png,image/webp,image/gif" multiple hidden>
       <button id="send" type="submit">Send</button>
     </form>
     <p id="hint"></p>
   </div>
 </main>
+<section id="thread" aria-label="The plan" hidden></section>
 <div id="panel" hidden></div>
-<dialog id="clear" class="big" aria-label="Clear up"></dialog>
+<div id="backlog" popover aria-label="Snoozed questions"></div>
+<dialog id="clear" class="big" aria-label="Clean up"></dialog>
 <dialog id="settings" class="big" aria-label="Settings"></dialog>
 <dialog id="folders" class="big" aria-label="Folders"></dialog>
 <dialog id="viewer" aria-label="Picture">
-<div data-is="room" autofocus tabindex="-1"><img data-is="shown" alt=""></div>
-<footer><p data-is="says"></p><button type="button" data-is="out" aria-label="Zoom out" title="Zoom out (−)">−</button><button type="button" data-is="size" title="Show all of it (0)">100%</button><button type="button" data-is="in" aria-label="Zoom in" title="Zoom in (+)">+</button><button type="button" data-is="close" title="Close (Esc)">Close</button></footer>
+<div data-is="room" autofocus tabindex="-1"><img data-is="before" alt="" hidden><img data-is="shown" alt=""><img data-is="after" alt="" hidden></div>
+<footer><p data-is="says"></p><button type="button" data-is="back" aria-label="The picture before" title="The picture before (←)" hidden>‹</button><button type="button" data-is="on" aria-label="The next picture" title="The next picture (→)" hidden>›</button><button type="button" data-is="out" aria-label="Zoom out" title="Zoom out (−)">−</button><button type="button" data-is="size" title="Show all of it (0)">100%</button><button type="button" data-is="in" aria-label="Zoom in" title="Zoom in (+)">+</button><button type="button" data-is="close" title="Close (Esc)">Close</button></footer>
 </dialog>
 </body>
 </html>

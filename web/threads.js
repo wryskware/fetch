@@ -5,6 +5,8 @@
 const COLOURS = ["#3fd8e8", "#ff4fd8", "#7b72ff", "#ff9ae8", "#5aa8ff", "#b08aff", "#a5ecf3", "#ff5f8f", "#d3b8ff", "#4f94ad", "#c46bab", "#8f88c4"];
 /** What asks for the owner, everywhere. */
 export const WARM = "#ffb454";
+/** What only tells the owner something. */
+export const INDIGO = "#818cf8";
 export const hue = n => COLOURS[n % COLOURS.length];
 const GROUND = "#0e0c1c", FAINT = "#8d86b2", TEXT = "#d6d2ee";
 /** Quiet for this long, a thread ends; it starts again when something happens. */
@@ -85,7 +87,7 @@ export function stretches(items, goesOn, quiet = QUIET) {
 // ---- the views ----
 
 /** `page` is what a view needs to know of the page it is on: `scroll`, `talk`, `head` elements; `colour(id)`, `title(id)`,
- * `goesOn(id)`; `lit(id)`; `row(id)`, the topic's place in the sidebar; `question()`, what asks: its box and topic, or null;
+ * `goesOn(id)`; `lit(id)`; `row(id)`, the topic's place in the sidebar; `question()`, the card in front: its box, topic and `tone`, or null;
  * `day()`, the messages of the day; `reach(message)`, which scrolls to one. */
 export const views = {
   /** Every message in view hangs on a string from each of its topics in the sidebar. */
@@ -181,7 +183,7 @@ export const views = {
         const q = page.question(), k = q ? alive(to - 1, to + 1).findIndex(s => s.id === q.topic) : -1, p = k >= 0 && lay(Math.min(to, height), alive(to - 1, to + 1))[k];
         if (!p || q.beside) return over.replaceChildren();
         const x = talk.left + p.x, y = q.box.getBoundingClientRect().top, o = page.lit(q.topic) ? 1 : .22;
-        over.replaceChildren(svg("path", { d: `M${x} ${box.bottom - 1}V${y}`, stroke: WARM, "stroke-width": WIDE, opacity: o }), svg("circle", { cx: x, cy: y, r: 5.5, fill: WARM, opacity: o }));
+        over.replaceChildren(svg("path", { d: `M${x} ${box.bottom - 1}V${y}`, stroke: q.tone, "stroke-width": WIDE, opacity: o }), svg("circle", { cx: x, cy: y, r: 5.5, fill: q.tone, opacity: o }));
       },
       end() { canvas.remove(); over.remove(); page.talk.style.height = ""; },
     };
@@ -308,11 +310,11 @@ function overlay() {
   document.body.append(s);
   return s;
 }
-/** The line from the topic that asks to its question. */
+/** The line from its topic to the card in front. */
 function tie(page) {
   const q = page.question();
   if (!q || q.beside) return [];
   const y0 = page.row(q.topic), box = q.box.getBoundingClientRect(), x0 = page.side(), x1 = box.left, y1 = box.top + 27, o = page.lit(q.topic) ? 1 : .2;
   if (y0 === null || x1 - x0 < 12) return [];
-  return [svg("path", { d: `M${x0} ${y0}C${x0 + (x1 - x0) * .32} ${y0} ${x0 + 6} ${y1} ${x1} ${y1}`, fill: "none", stroke: WARM, "stroke-width": 2.6, opacity: o }), svg("circle", { cx: x0, cy: y0, r: 4, fill: WARM, opacity: o }), svg("circle", { cx: x1, cy: y1, r: 5, fill: WARM, opacity: o })];
+  return [svg("path", { d: `M${x0} ${y0}C${x0 + (x1 - x0) * .32} ${y0} ${x0 + 6} ${y1} ${x1} ${y1}`, fill: "none", stroke: q.tone, "stroke-width": 2.6, opacity: o }), svg("circle", { cx: x0, cy: y0, r: 4, fill: q.tone, opacity: o }), svg("circle", { cx: x1, cy: y1, r: 5, fill: q.tone, opacity: o })];
 }

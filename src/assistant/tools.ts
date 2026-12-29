@@ -17,9 +17,11 @@ export type Act =
   | { do: "second"; topic: Id; subject: string; how: How; runner: string; words: string; doubt: Doubt }
   | { do: "split"; topic: Id; agent: Id; title: string; goal: string; doubt: Doubt }
   | { do: "lines"; topics: Lines[] }
+  | { do: "archive"; topic: Id }
   | { do: "rename"; topic: Id; project: string; name: string }
   | { do: "folder"; project: string; folder: string; how: FolderChange; move: boolean }
   | { do: "task"; task: Id; topic: Id; title: string; steps: { text: string; done: boolean }[] | null; now: string | null; end: "" | "done" | "dropped" }
+  | { do: "plan"; title: string; topic: Id; project: string }
   | { do: "remember"; words: string }
   | { do: "held"; act: Id; yes: boolean }
   | { do: "look"; words: string; topic: Id; card: Id };
@@ -48,8 +50,9 @@ export const TOOLS = [
     inputSchema: object({ title: text("A few plain words naming the work."), goal: text("What done looks like, one sentence."), folder: text("An F name, or the full path of any other folder. Left out, where the project of `from` starts new work, or else the folder of `from`."), runner: text("An M name; left out, the usual one."),
       words: text("What the agent needs beyond the owner's message, which is always sent along: where to look, what was decided before."), from: text("The K name of the topic it grows out of."), offer: text("The R name of the report whose offer it takes."), ...DOUBT }, ["title", "goal"]) },
   { name: "stop", description: "Stop the agent on a topic.", inputSchema: object({ topic: text("A K name."), agent: text("A G name, to stop only that one of several. Left out, all of them."), ...DOUBT }, ["topic"]) },
+  { name: "archive", description: "The owner is finished with a topic, or wants it out of sight: it leaves the sidebar, and its agents' tabs close. Nothing is deleted.", inputSchema: object({ topic: text("A K name.") }, ["topic"]) },
   { name: "lines", description: "Keep what the owner sees about topics true. Give only what changes.",
-    inputSchema: object({ topics: { type: "array", items: object({ topic: text("A K name."), title: text("A better title, a few plain words."), project: text("The name of the project it belongs to."), goal: text("What done looks like, one sentence."), status: text("Where it stands, at most about 12 words."), next: text("What happens next, at most about 12 words."), done: flag("Its goal is met, or the owner is finished with it.") }, ["topic"]) } }, ["topics"]) },
+    inputSchema: object({ topics: { type: "array", items: object({ topic: text("A K name."), title: text("A better title, a few plain words."), project: text("The name of the project it belongs to."), goal: text("What done looks like, one sentence."), status: text("Where it stands, at most about 12 words."), next: text("What happens next, at most about 12 words."), done: flag("Its goal is met.") }, ["topic"]) } }, ["topics"]) },
   { name: "rename", description: "The owner asks for another name for a topic or a project. It is theirs from then on, and nobody else changes it.",
     inputSchema: object({ topic: text("A K name, for a topic."), project: text("For a project: what it is called now."), name: text("The new name, as the owner said it.") }, ["name"]) },
   { name: "folder", description: "The owner says which folders a project has, or where its new work starts. A folder is one project's alone.",
@@ -57,6 +60,8 @@ export const TOOLS = [
       move: flag("The folder is another project's, and the owner wants it moved here with its topics. A project left with nothing goes away, so this also joins two.") }, ["project", "change"]) },
   { name: "task", description: "Keep a piece of work the owner gave a go for in sight, until its agent does so itself: they see it with its steps under the topic. Never tick a step nobody showed to be done.",
     inputSchema: object({ task: text("A T name, to change that one."), topic: text("A K name, for a new one."), title: text("A few plain words."), steps: { type: "array", items: object({ text: text("One step."), done: flag("It is done.") }, ["text"]) }, now: text("What it is on now, one line."), end: { type: "string", enum: ["done", "dropped"] } }, []) },
+  { name: "offer_plan", description: "Put a button under your reply that opens a planning thread on what the owner just said, with a planner who looks into it and thinks it through with them. It opens nothing by itself.",
+    inputSchema: object({ title: text("What there is to think through, a few plain words."), topic: text("The K name of the topic it is about, if it is about one."), project: text("Without a topic: the name of the project it belongs to.") }, ["title"]) },
   { name: "remember", description: "A standing wish, a rule or a larger aim the owner states for the future.", inputSchema: object({ words: text("One sentence.") }, ["words"]) },
   { name: "settle_held", description: "An act was held for the owner's yes, and this message gives it or refuses it.", inputSchema: object({ act: text("Its A name."), yes: flag("True lets it go as it stands; false drops it.") }, ["act", "yes"]) },
   { name: "look_up", description: "Read what is not in the picture: one topic in full, one question or report in full, or messages with certain words.",
@@ -113,6 +118,8 @@ export function readCall(name: string, input: Record<string, unknown>, h: Handle
         const steps = Array.isArray(input.steps) ? input.steps.flatMap((x: any) => (s("text", x?.text) ? [{ text: s("text", x.text), done: x.done === true }] : [])) : null;
         return { do: "task", task, topic, title: s("title"), steps, now: typeof input.now === "string" ? s("now") : null, end: input.end === "done" || input.end === "dropped" ? input.end : "" };
       }
+      case "archive": return { do: "archive", topic: id("K", "topic", true) };
+      case "offer_plan": if (!s("title")) wrong = "title is missing."; return { do: "plan", title: s("title"), topic: id("K", "topic"), project: s("project") };
       case "remember": if (!s("words")) wrong = "words is missing."; return { do: "remember", words: s("words") };
       case "settle_held": if (typeof input.yes !== "boolean") wrong = "yes is missing."; return { do: "held", act: id("A", "act", true), yes: input.yes === true };
       case "look_up": {

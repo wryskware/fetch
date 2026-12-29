@@ -72,6 +72,36 @@ alter table agent add column over integer not null default 0;
 alter table launch add column subject text not null default '';
 alter table launch add column began text not null default '';
 alter table delivery add column sender text not null default '';
+`, `
+alter table launch add column pid integer not null default 0;
+alter table launch add column what text not null default '';
+alter table launch add column card text not null default '';
+alter table launch add column told text not null default '';
+alter table launch add column path text not null default '';
+`, `
+alter table topic add column kind text not null default '';
+create table point(
+  id text primary key, plan text not null references topic(id), list text not null check(list in ('decided', 'open', 'piece', 'parked')), n integer not null,
+  text text not null, why text not null default '', was text not null default '', asking integer not null default 0, who text not null default 'planner',
+  created integer not null, changed integer not null, gone integer not null default 0,
+  done text not null default '', brief text not null default '', goes text not null default '', behind text not null default '', runner text not null default '',
+  go integer not null default 0, topic text not null default '', line text not null default '', over integer not null default 0, unique(plan, list, n));
+create index point_topic on point(topic) where topic <> '';
+`, `
+alter table question add column held integer not null default 0;
+alter table question add column note text not null default '';
+alter table question add column rests text not null default '';
+alter table point add column checked integer not null default 0;
+alter table point add column backs integer not null default 0;
+update point set checked = over where over <> 0;
+`, `
+-- A chore used to take over the answers of the question it follows, and then had no "Done". Those are the same as the earlier ones; its own stay. The
+-- open ones get a new form without them, so that a page still showing the old one can't have its "1" taken for "Done".
+insert into asked(question, rev, at, text, options, pick, pictures, files)
+  select q.id, q.rev + 1, a.at, a.text, '[]', null, a.pictures, a.files from question q join asked a on a.question = q.id and a.rev = q.rev
+  join question b on b.id = q.follows join asked was on was.question = b.id and was.rev = b.rev
+  where q.how is null and q.kind = 'chore' and a.options <> '[]' and a.options = was.options;
+update question set rev = rev + 1 where how is null and exists (select 1 from asked where asked.question = question.id and asked.rev = question.rev + 1);
 `];
 
 export type Row = Record<string, any>;
@@ -151,7 +181,7 @@ export class Db {
   id(now: number): string {
     for (;;) {
       const id = newId(now);
-      if (!["message", "topic", "delivery", "task", "project"].some(t => this.one(`select 1 from ${t} where id = ?`, id))) return id;
+      if (!["message", "topic", "delivery", "task", "project", "point"].some(t => this.one(`select 1 from ${t} where id = ?`, id))) return id;
     }
   }
 

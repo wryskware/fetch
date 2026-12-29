@@ -121,7 +121,7 @@ describe("the shape of a text", () => {
     ["bold, slanted and struck words, one in the other", "**a *b*** ~~c **d**~~", "p(strong(a em(b)) del(c strong(d)))"],
     ["a single ~ means about", "~5 to ~7 and ~8~ or a~b~c", "p(~5 to ~7 and ~8~ or a~b~c)"],
     ["a rule", "a\n\n---\n\nb", "p(a) hr() p(b)"],
-    ["markers behind a backslash are signs", "\\*a\\* \\# \\`b\\`", "p(*a* # `b`)"],
+    ["markers behind a backslash are signs, and the backslash stays", "\\*a\\* \\# \\`b\\`", "p(\\*a\\* \\# \\`b\\`)"],
     ["names with underscores and sums stay as they are", "snake_case_name 2 * 3 * 4", "p(snake_case_name 2 * 3 * 4)"],
   ] as const) test(what, () => expect(drawnAs(text)).toBe(want));
 
@@ -185,21 +185,183 @@ test("a text can be drawn at every point while it is being written, and no whole
   expect(["h3", "ul", "ol", "pre", "table", "blockquote", "a", "del", "hr"].filter(t => !all(prose(WHOLE), t).length)).toEqual([]);
 });
 
-// Each in a program of its own, which is ended when it takes too long: a text that takes minutes would hold up all tests. Most take 0.2 s, with the program's start.
-describe("100 kB of nested or odd markers are drawn within 2 seconds", () => {
-  const drawing: { kill(): void }[] = [];
-  afterEach(() => { for (const p of drawing.splice(0)) p.kill(); });
-  const code = `const { useDom } = await import(${JSON.stringify(resolve(import.meta.dir, "testing/page-dom.ts"))}); useDom();
-    const { prose, inline } = await import(${JSON.stringify(resolve(import.meta.dir, "../web/markdown.js"))}); const s = process.env.PIECE.repeat(Math.ceil(1e5 / process.env.PIECE.length)) + "a";
-    console.log("ready"); prose(s); inline(s); console.log("drawn");`;
-  for (const piece of ["> ", "- ", "1. ", "> - ", "**a ", "*_a ", "[", "[a](", "![", "`a``b", "<a ", "~~a ", "- a\n", "|a|b", "&lt;"]) test(JSON.stringify(piece), async () => {
-    const p = Bun.spawn([process.execPath, "-e", code], { stdout: "pipe", stderr: "inherit", env: { PATH: process.env.PATH, PIECE: piece } }), late = { it: false };
-    drawing.push(p);
-    let out = "", timer: ReturnType<typeof setTimeout> | undefined;
-    const d = new TextDecoder();
-    for await (const c of p.stdout) { out += d.decode(c, { stream: true }); if (out.includes("ready")) timer ??= setTimeout(() => { late.it = true; p.kill(9); }, 2000); }
-    await p.exited;
-    clearTimeout(timer);
-    expect([late.it ? "not drawn after 2 seconds" : "", out]).toEqual(["", "ready\ndrawn\n"]);
+/** What the buttons in this hand to the clipboard, pressed one after the other. */
+function copiedFrom(page: Element): string[] {
+  const got: string[] = [], was = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async (t: string) => { got.push(t); } } });
+  try { for (const b of all(page, "button")) b.click(); } finally { if (was) Object.defineProperty(navigator, "clipboard", was); else delete (navigator as { clipboard?: unknown }).clipboard; }
+  return got;
+}
+/** The boxes of code in a text: what each shows, and that its button copies the same. */
+function boxes(text: string): string[] {
+  const page = prose(text), shown = all(page, "pre").map(wordsIn);
+  expect([text, copiedFrom(page)]).toEqual([text, shown]);
+  return shown;
+}
+const raw = String.raw;
+
+describe("a backslash is always shown", () => {
+  for (const [where, text, want] of [
+    ["plain text, before letters, signs and another one", raw`C:\new\_old\\x \[default\]+= \<b\> \&amp; 1\. a\|b`, raw`p(C:\new\_old\\x \[default\]+= \<b\> \&amp; 1\. a\|b)`],
+    ["a heading, also at its end", "# a\\_b\\*c \\#\n\n### d\\", raw`h3(a\_b\*c \#) h4(d\)`],
+    ["a list and a task", "- a\\*b\n  - c\\_d\\\n- [ ] \\# e", "ul(li(a\\*bul(li(c\\_d\\)))li(span(☐) \\# e))"],
+    ["a quote", "> a\\*b\n> \\> c\\", "blockquote(p(a\\*b⏎\\> c\\))"],
+    ["the name of a link, to the web and to nowhere", raw`x [a\]b\*](https://example.org/) [c\_d\\](a.md)`, raw`p(x a(a\]b\*) span(c\_d\\))`],
+    ["bold, slanted and struck words", raw`x **a\*b** *c\_d* ~~e\~f~~`, raw`p(x strong(a\*b) em(c\_d) del(e\~f))`],
+    ["the end of a line, one and three", "a\\\nb\\\\\\\nc", "p(a\\⏎b\\\\\\⏎c)"],
+    ["the end of the text, and a text of nothing else", "a\\\\\n\n\\", raw`p(a\\) p(\)`],
+    ["a table, where only the one before a | goes", "| a\\_b | c\\|d |\n|---|---|\n| \\[e\\] | f\\\\g |\n| h\\|i | j | k\\*l |", raw`table(thead(tr(th(a\_b)th(c|d)))tbody(tr(td(\[e\])td(f\\g))tr(td(h|i)td(j | k\*l))))`],
+  ] as const) test(`in ${where}`, () => expect(drawnAs(text)).toBe(want));
+
+  test("in the name of a picture", () => {
+    for (const to of ["https://example.org/a.png", "a.png"]) for (const name of [raw`a\*b\_c`, raw`a\[0\]`]) expect(wordsIn(prose(`x ![${name}](${to})`))).toBe(`x ${name}`);
   });
+
+  test("a sign behind one is no markdown, so words with any signs behind backslashes are shown exactly, wherever they stand", () => {
+    const signs = [..."!\"#$%&'()*+,-./:;<=>?@[]^_`{}~\\"];
+    for (let seed = 1; seed <= 300; seed++) {
+      const r = random(seed), s = `a${Array.from({ length: 1 + r.below(12) }, () => r.one([() => "word", () => " b", () => `\\${r.one(signs)}`, () => "\\n", () => ` \\${r.one(signs)}`])()).join("")}`;
+      for (const [text, tag] of [[s, "p"], [`# ${s}`, "h3"], [`- x\n- ${s}`, "ul"], [`> ${s}`, "blockquote"], [`x **${s}** y`, "strong"], [`x *${s}* y`, "em"], [`x [${s}](https://example.org/) y`, "a"]] as const) {
+        const e = all(prose(text), tag)[0];
+        if (!e || wordsIn(e) !== (tag === "ul" ? `x${s}` : s) || all(e, "strong", "em", "del", "code", "a").some(x => x !== e)) throw Error(`seed ${seed}: ${JSON.stringify(text)} is drawn as ${shape(prose(text))}`);
+      }
+    }
+  });
+});
+
+const LAKE_LINE = raw`sudo sed -i 's/^LAKE_OPTIONS\[default\]+="/&lake.depth=4096 /' /etc/default/lake && sudo update-lake`;
+describe("a command is taken whole before markdown sees it", () => {
+  const boxes = (text: string) => all(prose(text), "pre").map(wordsIn);
+  test("a line of --- or === below it makes no heading of it", () => {
+    for (const under of ["---", "==="]) for (const text of [`cp *.log b/*\n${under}\nafter`, `Run *this*:\ncp *.log b/*\n${under}\nafter`]) expect([text, boxes(text), all(prose(text), "h3", "h4").length]).toEqual([text, ["cp *.log b/*"], 0]);
+    expect(all(prose("A title\n==="), "h3").length).toBe(1);
+  });
+  test("what is put in up to a closing word belongs to it, with its empty lines; without the closing word only the line does", () => {
+    const whole = "sudo tee /etc/x.conf <<'EOF'\n# *a* &amp; b\n\n- c\\_d\nEOF";
+    expect(boxes(`Run:\n${whole}\nand *look*`)).toEqual([whole]);
+    expect(boxes("sudo tee /etc/x.conf <<'EOF'\n# a\n\n- b")).toEqual(["sudo tee /etc/x.conf <<'EOF'"]);
+  });
+  test("one line is shown whole, more of them keep their columns", () => {
+    const kinds = (text: string) => all(prose(text), "div").map(e => e.getAttribute("class")).filter(c => c?.startsWith("code"));
+    expect([kinds(LAKE_LINE), kinds("```\na  b\nc  d\n```")]).toEqual([["code one"], ["code"]]);
+  });
+  test("many lines below each other are read at once", () => {
+    const began = performance.now();
+    for (const bit of ["cat <<EOF\n", "word word\n", "ls -la ~/a \\\n", "ls -la ~/a\n\nword\n\n"]) prose(bit.repeat(5000));
+    expect(performance.now() - began).toBeLessThan(5000);
+  });
+});
+
+describe("a line that is plainly a command is a box of code, character for character", () => {
+  const COMMANDS = [LAKE_LINE, "cp *.log b/*", "mv __init__.py ~/_old_/__init__.py", "rm -r ~~/a~~ ./b", "grep  -rn   'a    b'  ./src", `echo '&amp; &lt;b> "x"' >> ~/notes.txt`, raw`find . -name '*.tmp' -exec rm {} \;`, "FOO=1 bun run dev --port 5000", "./go.sh --all | tee /tmp/out.txt",
+    `git commit -m "The end, and that is what it's for."`, `grep -r '<img src=x onerror="alert(1)">' ./web`, "curl -L javascript:alert(1) -o /tmp/<b>x</b>"];
+  for (const c of COMMANDS) test(c, () => {
+    for (const [text, want] of [[c, `pre(${c})`], [`Run *this*:\n${c}\nThen **look**.`, `p(Run em(this):) pre(${c}) p(Then strong(look).)`], [`- *a*\n- ${c}\n- b:\n  ${c}\n  \\_c_`, `ul(li(em(a))li(pre(${c}))li(b:pre(${c})\\_c_))`], [`> *a*\n> ${c}\n> b`, `blockquote(p(em(a))pre(${c})p(b))`]] as const) {
+      expect(drawnAs(text)).toBe(want);
+      expect(new Set(boxes(text))).toEqual(new Set([c]));
+      expect(foreign(prose(text), [...SPANS, ...BLOCKS])).toEqual([]);
+    }
+  });
+
+  test("lines that follow each other are one box, a backslash at the end takes the next line with it, and only the indentation of the whole goes", () => {
+    for (const [text, want] of [
+      ["cd ~/a\ncp *.b c/*\n\nls -la *_*_", ["cd ~/a\ncp *.b c/*", "ls -la *_*_"]],
+      ["docker run --rm \\\n  -v ~/a:/b \\\n    some *image*\nand *more*", ["docker run --rm \\\n  -v ~/a:/b \\\n    some *image*"]],
+      ["so:\n  cp ~/*a* \\\n      ~/*b*\n  ls -la", ["cp ~/*a* \\\n    ~/*b*\nls -la"]],
+      ["1. a\n   cp ~/*a* \\\n     ~/*b*\n2. b", ["cp ~/*a* \\\n  ~/*b*"]],
+      ["> cp ~/*a* \\\n>   ~/*b*", ["cp ~/*a* \\\n  ~/*b*"]],
+      // Two backslashes are one that is meant, so the command ends there.
+      ["ls ~/a\\\\\nand *more*", ["ls ~/a\\\\"]],
+    ] as [string, string[]][]) expect([text, boxes(text)]).toEqual([text, want]);
+  });
+  test("a line taken along keeps its first sign, also one that markdown would read as a quote", () => expect(boxes("ls -la ~/b \\\n  > ~/out.txt")).toEqual(["ls -la ~/b \\\n  > ~/out.txt"]));
+  test("a backslash and a blank at the very end, which name a file that ends in a blank, stay", () => expect(boxes("ls ~/a\\ ")).toEqual(["ls ~/a\\ "]));
+  test("a link in the text beside a command still leads where its address is given below", () => {
+    const [a] = all(prose("see [the *paper*][1]\ncp *.a ~/b\n\n[1]: https://example.org/p"), "a");
+    expect([a && wordsIn(a), a?.getAttribute("href")]).toEqual(["the paper", "https://example.org/p"]);
+  });
+  test("a line with a backtick is left to markdown, and marked code is as before", () => {
+    expect(drawnAs("cp `a*b*` ~/c")).toBe("p(cp code(a*b*) ~/c)");
+    expect(boxes(`\`\`\`sh\n  ${LAKE_LINE}  \nThe end.\n\`\`\``)).toEqual([`  ${LAKE_LINE}  \nThe end.`]);
+    expect(drawnAs(`\`${LAKE_LINE}\``)).toBe(`p(code(${LAKE_LINE}))`);
+  });
+
+  test("any command put together from programs, options, paths, quotes and pipes comes back exactly, alone or in a list or a quote", () => {
+    const BEFORE = ["", "", "sudo ", "sudo -E ", "A_B=1 "], PROGRAMS = ["git", "cp", "ls", "sed", "docker", "curl", "python3", "tar", "./run.sh", "~/bin/tool"], OPTIONS = ["-la", "--name=*_x_*", "--no-*", "-v ~/a:/b"];
+    const MORE = [...OPTIONS, "/etc/a_b_/c.conf", "*.log", "__a__.py", "~~b~~/c", raw`'s/^a\[b\]+="/&c /'`, `"*so*  that is the end, &amp; <b>it</b>."`, "'[a](https://example.org)'", raw`c\ d\*`, "| tee /tmp/x", "> /tmp/_o_ 2>&1", "&& ls -l", "$HOME/*a*", `"$(pwd)/a"`, "<script>", "https://example.org/a_b_?c=1&lt;=2", raw`{} \;`];
+    for (let seed = 1; seed <= 400; seed++) {
+      const r = random(seed), blanks = () => " ".repeat(1 + r.below(3));
+      const c = Array.from({ length: 1 + r.below(3) }, () => r.one(BEFORE) + r.one(PROGRAMS) + blanks() + r.one(OPTIONS) + (r.chance(0.3) ? ` \\\n${blanks()}${r.one(OPTIONS)}` : "") + Array.from({ length: r.below(5) }, () => blanks() + r.one(MORE)).join("")).join("\n");
+      for (const text of [c, `so:\n${c}\nyes`, `- a\n- ${c.replaceAll("\n", "\n  ")}\n- b`, `> ${c.replaceAll("\n", "\n> ")}`]) {
+        const got = boxes(text);
+        if (got.length !== 1 || got[0] !== c) throw Error(`seed ${seed}: of ${JSON.stringify(text)}\nthe boxes are ${JSON.stringify(got)}`);
+      }
+    }
+  });
+});
+
+describe("a sentence is never taken for a command", () => {
+  /** Those of them that are drawn with a box, alone, in a list, or as a line of a longer text. */
+  const taken = (sentences: string[]) => sentences.filter(s => [s, `- ${s}`, `We looked at it.\n${s}\nMore *tomorrow*.`].some(text => boxes(text).length));
+  test("one that begins with a program's name, or holds paths, options and quotes", () => expect(taken([
+    "make the /settings page", "git -C works, and the rest is fine.", "cat pictures are in ~/cats", "Find out why --x fails.", "Go to /settings and press \"Save\".", "find out if src/app.ts is still used", "make sure that ~/.config/a.json is there", "test it with --demo first",
+    "sort them by name/date, then by size", "python is in /usr/bin here", "git status shows src/a.ts as changed.", "date and time are in \"local\" form", "source: src/a.ts", "sudo is not needed for ~/a", "./go.sh --all is how you start it", "In src/a.ts, use --port instead.", "kill -9 was too much, so it's gone", "/settings has \"Save\" now", "go on with A/B?",
+  ])).toEqual([]));
+  test("a short one, without a full stop and small words", () => expect(taken([
+    "make sure src/app.ts compiles", "go to /settings", "code lives in src/desk", "test passes on --release builds", "export to PDF/PNG", "make \"Save\" bigger", "sort by name/date", "node 20/22 both work", "docker reads ~/.docker/config.json first", "claude --resume brings back old sessions", "sudo reboot fixes everything", "git keeps refs in .git/refs",
+  ])).toEqual([]));
+});
+
+test("names between double underscores show them, and more than one word between them is bold", () => {
+  expect(drawnAs("a __init__ and __init__.py, x.__len__() but __two words__")).toBe("p(a __init__ and __init__.py, x.__len__() but strong(two words))");
+  expect(wordsIn(inline("__init__"))).toBe("__init__");
+});
+
+/** Every z-word and every backslash, in their order. */
+const kept = (s: string) => (s.match(/z\d+z|\\/g) ?? []).join(" ");
+/** What of them is missing or moved in how this is drawn, "" for nothing. */
+const missing = (text: string) => [prose(text), inline(text)].map(page => (kept(wordsIn(page)) === kept(text) ? "" : `shown is ${kept(wordsIn(page))}, not ${kept(text)}`)).find(Boolean) ?? "";
+test("whatever is mixed with commands and backslashes, each word and each backslash is shown, once and in order", () => {
+  // No fences, addresses or tables: what those rightly leave out has its own tests.
+  const MIX = ["Z", "Z ", " Z", "\\", "\\", "\\\\", "\\\n", "\\ ", "\n", "\n\n", " ", "*", "**", "_", "__", "~~Z", "`Z", "`", "[", "](https://example.org/a)", "<", ">", "&amp;", "\n# ", "\n- ", "\n  - Z", "\n> ", "\n1. Z", "\"", "'", "\nls -la ~/Z", "\nsudo cp ~/Z\\*Z", " \\\n  --Z", "\ncat '\\Z\\'", "<b title=\"\\Z\">", "\n    Z"];
+  for (let seed = 1; seed <= 1500; seed++) {
+    const r = random(seed), text = (pieces: string[]) => { let n = 0; return pieces.join("").replace(/``+/g, "`").replace(/Z/g, () => `z${++n}z`); };
+    let pieces = Array.from({ length: 2 + r.below(20) }, () => r.one(MIX));
+    if (!missing(text(pieces))) continue;
+    for (let i = 0; i < pieces.length;) { const less = pieces.toSpliced(i, 1); if (missing(text(less))) { pieces = less; i = 0; } else i++; }
+    throw Error(`seed ${seed}: ${missing(text(pieces))}\nin ${JSON.stringify(text(pieces))}`);
+  }
+});
+test("a text with commands can be drawn at every point while it is being written, with every whole word and backslash so far", () => {
+  let n = 0;
+  const text = `Z *Z*:\n${LAKE_LINE}\ncp ~/Z\\*Z \\\n  --Z 'Z\\\\\nZ **Z**\n\n- Z\\_\n- ls -la ~/Z \\\n    "\\Z"\n\n> sudo cp Z\\ Z ~/Z\n> \\*Z\\*\n\n# Z\\\nZ\\`.replace(/Z/g, () => `z${++n}z`);
+  for (let i = 0; i <= text.length; i++) { const m = missing(text.slice(0, i)); if (m) throw Error(`after ${i} signs, ${m}\nin ${JSON.stringify(text.slice(0, i).slice(-60))}`); }
+  // Bare words, as when something failed inside, would have passed so far.
+  expect(["pre", "strong", "ul", "blockquote", "h3"].filter(t => !all(prose(text), t).length)).toEqual([]);
+});
+
+// Each in a program of its own, which is ended when it takes too long: a text that takes minutes would hold up all tests. Most take 0.2 s, with the program's start.
+const drawing: { kill(): void }[] = [];
+afterEach(() => { for (const p of drawing.splice(0)) p.kill(); });
+/** Draws the texts that this piece of a program gives, and says after which of them, if any, the time was up. */
+async function late(texts: string, seconds: number): Promise<string> {
+  const code = `const { useDom } = await import(${JSON.stringify(resolve(import.meta.dir, "testing/page-dom.ts"))}); useDom();
+    const { prose, inline } = await import(${JSON.stringify(resolve(import.meta.dir, "../web/markdown.js"))}); const texts = ${texts};
+    console.log("ready"); for (const s of texts) { prose(s); inline(s); console.log("drawn"); } console.log("all");`;
+  const p = Bun.spawn([process.execPath, "-e", code], { stdout: "pipe", stderr: "inherit", env: { PATH: process.env.PATH } }), d = new TextDecoder();
+  drawing.push(p);
+  let out = "", isLate = false, timer: ReturnType<typeof setTimeout> | undefined;
+  for await (const c of p.stdout) { out += d.decode(c, { stream: true }); if (out.includes("ready")) timer ??= setTimeout(() => { isLate = true; p.kill(9); }, seconds * 1000); }
+  await p.exited;
+  clearTimeout(timer);
+  return isLate ? `not all drawn after ${seconds} seconds, only ${out.split("drawn").length - 1}` : out.endsWith("all\n") ? "" : `ended early: ${out}`;
+}
+describe("100 kB of nested or odd markers are drawn within 2 seconds", () => {
+  for (const piece of ["> ", "- ", "1. ", "> - ", "**a ", "*_a ", "[", "[a](", "![", "`a``b", "<a ", "~~a ", "- a\n", "|a|b", "&lt;"]) test(JSON.stringify(piece), async () => expect(await late(`[${JSON.stringify(piece)}.repeat(${Math.ceil(1e5 / piece.length)}) + "a"]`, 2)).toBe(""));
+});
+// In one line, which is too long for a command, and in many that are just short enough to be looked at as one; at the beginning, in a quote that has no end, and behind what makes it one.
+describe("lines of what the search for commands looks at are drawn within 5 seconds, 9,000 to 200,000 signs of them", () => {
+  for (const piece of [" ", "\"", "'", "\\", "=", "sudo ", "sudo -a ", "a= ", "\"\\", "/a", "-a "]) test(JSON.stringify(piece), async () => {
+    expect(await late(`["", "ls -a \\"", "sudo A=1 "].flatMap(lead => { const line = n => lead + ${JSON.stringify(piece)}.repeat(n / ${piece.length}) + "\\u0001"; return [line(9000), line(200000), (line(1900) + "\\n").repeat(100)]; })`, 5)).toBe("");
+  }, 10_000);
 });
